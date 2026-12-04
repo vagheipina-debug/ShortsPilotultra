@@ -11,6 +11,9 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 
 data class UserSettings(
     val workerBaseUrl: String = "",
+    val workerAppSecret: String = "",
+    val defaultNiche: String = "General",
+    val defaultLanguage: String = "English",
     val connectedEmail: String? = null,
     val connectedChannelName: String? = null,
     val wifiOnlyUpload: Boolean = true,
@@ -23,6 +26,9 @@ class AppPreferences(private val context: Context) {
 
     private object Keys {
         val WORKER_BASE_URL = stringPreferencesKey("worker_base_url")
+        val WORKER_APP_SECRET = stringPreferencesKey("worker_app_secret")
+        val DEFAULT_NICHE = stringPreferencesKey("default_niche")
+        val DEFAULT_LANGUAGE = stringPreferencesKey("default_language")
         val CONNECTED_EMAIL = stringPreferencesKey("connected_email")
         val CONNECTED_CHANNEL_NAME = stringPreferencesKey("connected_channel_name")
         val WIFI_ONLY_UPLOAD = booleanPreferencesKey("wifi_only_upload")
@@ -34,6 +40,9 @@ class AppPreferences(private val context: Context) {
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
         UserSettings(
             workerBaseUrl = prefs[Keys.WORKER_BASE_URL] ?: "",
+            workerAppSecret = prefs[Keys.WORKER_APP_SECRET] ?: "",
+            defaultNiche = prefs[Keys.DEFAULT_NICHE] ?: "General",
+            defaultLanguage = prefs[Keys.DEFAULT_LANGUAGE] ?: "English",
             connectedEmail = prefs[Keys.CONNECTED_EMAIL],
             connectedChannelName = prefs[Keys.CONNECTED_CHANNEL_NAME],
             wifiOnlyUpload = prefs[Keys.WIFI_ONLY_UPLOAD] ?: true,
@@ -45,6 +54,20 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setWorkerBaseUrl(url: String) {
         context.dataStore.edit { it[Keys.WORKER_BASE_URL] = url.trim().trimEnd('/') }
+    }
+
+    suspend fun setWorkerAppSecret(secret: String) {
+        context.dataStore.edit { it[Keys.WORKER_APP_SECRET] = secret.trim() }
+    }
+
+    suspend fun setDefaultNiche(niche: String) {
+        val trimmed = niche.trim().ifEmpty { "General" }
+        context.dataStore.edit { it[Keys.DEFAULT_NICHE] = trimmed }
+    }
+
+    suspend fun setDefaultLanguage(language: String) {
+        val trimmed = language.trim().ifEmpty { "English" }
+        context.dataStore.edit { it[Keys.DEFAULT_LANGUAGE] = trimmed }
     }
 
     suspend fun setConnectedAccount(email: String?, channelName: String?) {

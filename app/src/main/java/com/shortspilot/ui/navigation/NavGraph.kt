@@ -76,7 +76,9 @@ fun ShortsPilotNavGraph(startDestination: String = Routes.DASHBOARD) {
         }
 
         composable(Routes.SETTINGS) {
-            val viewModel: SettingsViewModel = viewModel(factory = SettingsViewModel.Factory(repository))
+            val viewModel: SettingsViewModel = viewModel(
+                factory = SettingsViewModel.Factory(app, repository)
+            )
             SettingsScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
         }
     }

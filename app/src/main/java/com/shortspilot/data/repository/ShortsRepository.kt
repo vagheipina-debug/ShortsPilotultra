@@ -38,13 +38,26 @@ class ShortsRepository(
 
     suspend fun getOccupiedPublishTimestamps(): List<Long> = videoDao.getOccupiedPublishTimestamps()
 
+    suspend fun computeNextAutoSlotUtcMillis(excludeTimestamp: Long? = null): Long? {
+        val settings = prefs.settingsFlow.first()
+        val enabledSlots = slotDao.getEnabledSlots()
+        val occupied = videoDao.getOccupiedPublishTimestamps()
+            .filter { excludeTimestamp == null || it != excludeTimestamp }
+        return ScheduleCalculator.findNextAvailableSlotUtcMillis(
+            enabledSlots = enabledSlots,
+            occupiedUtcMillis = occupied,
+            dailyLimit = settings.dailyUploadLimit
+        )
+    }
+
     suspend fun enqueueVideo(
         uri: String,
         contentHash: String,
         displayName: String,
         durationMs: Long,
         width: Int,
-        height: Int
+        height: Int,
+        totalBytes: Long = 0L
     ): EnqueueResult {
         val existing = videoDao.getByContentHash(contentHash)
         if (existing != null) {
@@ -58,6 +71,7 @@ class ShortsRepository(
                 durationMs = durationMs,
                 width = width,
                 height = height,
+                totalBytes = totalBytes,
                 status = VideoStatus.PENDING
             )
         )
@@ -69,21 +83,19 @@ class ShortsRepository(
         title: String,
         description: String,
         hashtags: String,
-        autoAssignSlot: Boolean = true
+        autoAssignSlot: Boolean = true,
+        scheduledPublishAtOverride: Long? = null,
+        thumbnailUri: String? = null
     ) {
         val video = videoDao.getById(videoId) ?: return
         val settings = prefs.settingsFlow.first()
 
-        val publishAt = if (autoAssignSlot && settings.autoScheduleEnabled) {
-            val enabledSlots = slotDao.getEnabledSlots()
-            val occupied = videoDao.getOccupiedPublishTimestamps()
-            ScheduleCalculator.findNextAvailableSlotUtcMillis(
-                enabledSlots = enabledSlots,
-                occupiedUtcMillis = occupied,
-                dailyLimit = settings.dailyUploadLimit
-            )
-        } else {
-            video.scheduledPublishAt
+        val publishAt = when {
+            scheduledPublishAtOverride != null -> scheduledPublishAtOverride
+            autoAssignSlot && settings.autoScheduleEnabled -> {
+                computeNextAutoSlotUtcMillis(excludeTimestamp = video.scheduledPublishAt)
+            }
+            else -> video.scheduledPublishAt
         }
 
         videoDao.update(
@@ -93,6 +105,7 @@ class ShortsRepository(
                 hashtags = hashtags.trim(),
                 status = VideoStatus.READY,
                 scheduledPublishAt = publishAt,
+                thumbnailUri = thumbnailUri,
                 errorMessage = null,
                 updatedAt = System.currentTimeMillis()
             )
@@ -107,11 +120,7 @@ class ShortsRepository(
 
         val publishAt = if (video.scheduledPublishAt == null || video.scheduledPublishAt < minValidPublishAt) {
             if (settings.autoScheduleEnabled) {
-                ScheduleCalculator.findNextAvailableSlotUtcMillis(
-                    enabledSlots = slotDao.getEnabledSlots(),
-                    occupiedUtcMillis = videoDao.getOccupiedPublishTimestamps(),
-                    dailyLimit = settings.dailyUploadLimit
-                )
+                computeNextAutoSlotUtcMillis(excludeTimestamp = video.scheduledPublishAt)
             } else null
         } else {
             video.scheduledPublishAt
@@ -142,6 +151,9 @@ class ShortsRepository(
     suspend fun clearHistory() = historyDao.clearAll()
 
     suspend fun setWorkerBaseUrl(url: String) = prefs.setWorkerBaseUrl(url)
+    suspend fun setWorkerAppSecret(secret: String) = prefs.setWorkerAppSecret(secret)
+    suspend fun setDefaultNiche(niche: String) = prefs.setDefaultNiche(niche)
+    suspend fun setDefaultLanguage(language: String) = prefs.setDefaultLanguage(language)
     suspend fun setWifiOnlyUpload(enabled: Boolean) = prefs.setWifiOnlyUpload(enabled)
     suspend fun setAutoScheduleEnabled(enabled: Boolean) = prefs.setAutoScheduleEnabled(enabled)
     suspend fun setDailyUploadLimit(limit: Int) = prefs.setDailyUploadLimit(limit)

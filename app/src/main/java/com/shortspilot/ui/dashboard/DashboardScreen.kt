@@ -18,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shortspilot.data.local.entity.QueuedVideoEntity
@@ -30,6 +31,7 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,7 +64,8 @@ fun DashboardScreen(
                     displayName = meta.displayName,
                     durationMs = meta.durationMs,
                     width = meta.width,
-                    height = meta.height
+                    height = meta.height,
+                    totalBytes = meta.fileSizeBytes
                 )) {
                     is EnqueueResult.Added -> onOpenMetadata(result.id)
                     is EnqueueResult.Duplicate -> snackbarHostState.showSnackbar("Already in queue!")
@@ -77,21 +80,33 @@ fun DashboardScreen(
             TopAppBar(
                 title = { Text("ShortsPilot") },
                 actions = {
-                    IconButton(onClick = {
-                        scope.launch {
-                            UploadShortWorker.enqueueUpload(context)
-                            snackbarHostState.showSnackbar("Upload worker queued")
-                        }
-                    }) {
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                UploadShortWorker.enqueueUpload(context)
+                                snackbarHostState.showSnackbar("Upload worker queued")
+                            }
+                        },
+                        modifier = Modifier.testTag("upload_ready_button")
+                    ) {
                         Icon(Icons.Default.Send, contentDescription = "Upload Ready Videos")
                     }
-                    TextButton(onClick = onOpenHistory) {
+                    TextButton(
+                        onClick = onOpenHistory,
+                        modifier = Modifier.testTag("history_button")
+                    ) {
                         Text("History")
                     }
-                    IconButton(onClick = onOpenSchedule) {
+                    IconButton(
+                        onClick = onOpenSchedule,
+                        modifier = Modifier.testTag("schedule_button")
+                    ) {
                         Icon(Icons.Default.DateRange, contentDescription = "Schedule")
                     }
-                    IconButton(onClick = onOpenSettings) {
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.testTag("settings_button")
+                    ) {
                         Icon(Icons.Default.Settings, contentDescription = "Settings")
                     }
                 }
@@ -101,7 +116,8 @@ fun DashboardScreen(
             ExtendedFloatingActionButton(
                 onClick = { videoPicker.launch(arrayOf("video/*")) },
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text("Pick Short") }
+                text = { Text("Pick Short") },
+                modifier = Modifier.testTag("pick_short_fab")
             )
         }
     ) { padding ->
@@ -142,7 +158,12 @@ private fun VideoQueueCard(
         DateTimeFormatter.ofPattern("dd MMM, hh:mm a 'IST'").withZone(ZoneId.of("Asia/Kolkata"))
     }
 
-    Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("video_card_${video.id}")
+            .clickable(onClick = onClick)
+    ) {
         Row(
             modifier = Modifier.padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -155,11 +176,47 @@ private fun VideoQueueCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(4.dp))
+                val thumbLabel = if (!video.thumbnailUri.isNullOrBlank()) " • Custom thumb" else ""
                 Text(
-                    text = "Status: ${video.status} • ${video.durationMs / 1000}s (${video.width}x${video.height})",
+                    text = "Status: ${video.status} • ${video.durationMs / 1000}s (${video.width}x${video.height})$thumbLabel",
                     style = MaterialTheme.typography.bodySmall
                 )
+
+                if (video.status == VideoStatus.UPLOADING) {
+                    Spacer(Modifier.height(8.dp))
+                    if (video.totalBytes > 0L) {
+                        val fraction = (video.uploadedBytes.toFloat() / video.totalBytes.toFloat())
+                            .coerceIn(0f, 1f)
+                        val percent = (fraction * 100).toInt()
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("upload_progress_${video.id}")
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Uploading $percent% (${formatMegabytes(video.uploadedBytes)} / ${formatMegabytes(video.totalBytes)})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("upload_progress_${video.id}")
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Uploading…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
                 video.scheduledPublishAt?.let { millis ->
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = "Slot: ${istFormatter.format(Instant.ofEpochMilli(millis))}",
                         style = MaterialTheme.typography.bodySmall,
@@ -167,6 +224,7 @@ private fun VideoQueueCard(
                     )
                 }
                 video.errorMessage?.let { err ->
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = err,
                         style = MaterialTheme.typography.bodySmall,
@@ -175,14 +233,26 @@ private fun VideoQueueCard(
                     )
                 }
                 if (video.status == VideoStatus.FAILED) {
-                    TextButton(onClick = onRetry, contentPadding = PaddingValues(0.dp)) {
+                    TextButton(
+                        onClick = onRetry,
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier.testTag("retry_button_${video.id}")
+                    ) {
                         Text("Retry")
                     }
                 }
             }
-            IconButton(onClick = onDelete) {
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.testTag("delete_button_${video.id}")
+            ) {
                 Icon(Icons.Default.Delete, contentDescription = "Delete")
             }
         }
     }
+}
+
+private fun formatMegabytes(bytes: Long): String {
+    val mb = bytes.toDouble() / (1024.0 * 1024.0)
+    return String.format(Locale.US, "%.1f MB", mb)
 }

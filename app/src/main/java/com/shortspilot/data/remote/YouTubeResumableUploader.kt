@@ -1,19 +1,24 @@
 package com.shortspilot.data.remote
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.shortspilot.data.local.dao.QueuedVideoDao
 import com.shortspilot.data.local.entity.QueuedVideoEntity
+import com.shortspilot.util.DebugLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayOutputStream
 import java.io.FileInputStream
+import java.net.URLEncoder
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 
@@ -36,6 +41,7 @@ class YouTubeResumableUploader(
         .build()
 
     private val chunkSizeBytes = 2 * 1024 * 1024
+    private val maxThumbnailBytes = 2 * 1024 * 1024
 
     suspend fun upload(
         video: QueuedVideoEntity,
@@ -45,6 +51,7 @@ class YouTubeResumableUploader(
         val uri = Uri.parse(video.uri)
         val totalSize = queryFileSize(uri)
         if (totalSize <= 0L) {
+            DebugLogger.log("YouTubeUpload", "Video #${video.id}: cannot read file size")
             return@withContext UploadResult.FatalError("Cannot read video file size.")
         }
         val mimeType = context.contentResolver.getType(uri) ?: "video/mp4"
@@ -57,14 +64,18 @@ class YouTubeResumableUploader(
             if (initResult.isFailure) {
                 val msg = initResult.exceptionOrNull()?.message ?: "Session init failed"
                 return@withContext if (msg.contains("quotaExceeded", ignoreCase = true)) {
+                    DebugLogger.log("YouTubeUpload", "Init quotaExceeded for video #${video.id}")
                     UploadResult.QuotaExceeded("YouTube daily API quota exceeded.")
                 } else {
+                    DebugLogger.log("YouTubeUpload", "Init retryable error for video #${video.id}: $msg")
                     UploadResult.RetryableError(msg)
                 }
             }
             sessionUrl = initResult.getOrThrow()
             offset = 0L
-            videoDao.updateUploadProgress(video.id, sessionUrl, 0L)
+            videoDao.updateUploadProgress(video.id, sessionUrl, 0L, totalSize)
+        } else if (video.totalBytes != totalSize) {
+            videoDao.updateUploadProgress(video.id, sessionUrl, offset, totalSize)
         }
 
         onProgress(offset, totalSize)
@@ -101,14 +112,18 @@ class YouTubeResumableUploader(
                     when (code) {
                         308 -> {
                             offset += bytesRead
-                            videoDao.updateUploadProgress(video.id, sessionUrl, offset)
+                            videoDao.updateUploadProgress(video.id, sessionUrl, offset, totalSize)
+                            val pct = ((offset * 100) / totalSize.coerceAtLeast(1L)).toInt()
+                            DebugLogger.log("YouTubeUpload", "Chunk 308: $offset/$totalSize ($pct%)")
                             onProgress(offset, totalSize)
                         }
                         200, 201 -> {
+                            videoDao.updateUploadProgress(video.id, sessionUrl, totalSize, totalSize)
                             val ytId = runCatching {
                                 gson.fromJson(responseBody, JsonObject::class.java)
                                     ?.get("id")?.asString
                             }.getOrNull()
+                            DebugLogger.log("YouTubeUpload", "Upload complete HTTP $code -> videoId=$ytId")
                             return@withContext if (!ytId.isNullOrBlank()) {
                                 UploadResult.Success(ytId)
                             } else {
@@ -117,24 +132,98 @@ class YouTubeResumableUploader(
                         }
                         403 -> {
                             return@withContext if (responseBody.contains("quotaExceeded", ignoreCase = true)) {
+                                DebugLogger.log("YouTubeUpload", "Chunk HTTP 403 quotaExceeded")
                                 UploadResult.QuotaExceeded("YouTube daily API quota exceeded.")
                             } else {
+                                DebugLogger.log("YouTubeUpload", "Chunk HTTP 403 forbidden")
                                 UploadResult.FatalError("Forbidden (403): $responseBody")
                             }
                         }
-                        401 -> return@withContext UploadResult.FatalError("Auth expired (401): $responseBody")
+                        401 -> {
+                            DebugLogger.log("YouTubeUpload", "Chunk HTTP 401 auth expired")
+                            return@withContext UploadResult.FatalError("Auth expired (401): $responseBody")
+                        }
                         404, 410 -> {
-                            videoDao.updateUploadProgress(video.id, null, 0L)
+                            DebugLogger.log("YouTubeUpload", "Session expired HTTP $code; resetting progress")
+                            videoDao.updateUploadProgress(video.id, null, 0L, totalSize)
                             return@withContext UploadResult.RetryableError("Upload session expired ($code).")
                         }
-                        in 500..599, 429 -> return@withContext UploadResult.RetryableError("Server error ($code)")
-                        else -> return@withContext UploadResult.FatalError("Upload failed ($code): $responseBody")
+                        in 500..599, 429 -> {
+                            DebugLogger.log("YouTubeUpload", "Transient server error HTTP $code")
+                            return@withContext UploadResult.RetryableError("Server error ($code)")
+                        }
+                        else -> {
+                            DebugLogger.log("YouTubeUpload", "Fatal upload error HTTP $code")
+                            return@withContext UploadResult.FatalError("Upload failed ($code): $responseBody")
+                        }
                     }
                 }
             }
         }
 
         UploadResult.RetryableError("Upload loop ended unexpectedly.")
+    }
+
+    suspend fun uploadThumbnail(
+        youtubeVideoId: String,
+        thumbnailUriString: String,
+        accessToken: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val uri = Uri.parse(thumbnailUriString)
+            val rawMime = context.contentResolver.getType(uri)
+            val mimeType = if (rawMime == "image/png" || rawMime == "image/jpeg") rawMime else "image/jpeg"
+
+            val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("Cannot read thumbnail file")
+
+            val (payloadBytes, finalMime) = if (rawBytes.size <= maxThumbnailBytes) {
+                rawBytes to mimeType
+            } else {
+                compressThumbnailToJpeg(rawBytes) to "image/jpeg"
+            }
+
+            val encodedId = URLEncoder.encode(youtubeVideoId, "UTF-8")
+            val url = "https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=$encodedId&uploadType=media"
+            val request = Request.Builder()
+                .url(url)
+                .post(payloadBytes.toRequestBody(finalMime.toMediaType()))
+                .header("Authorization", "Bearer $accessToken")
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                val code = response.code
+                val body = if (!response.isSuccessful) response.body?.string().orEmpty().take(200) else ""
+                DebugLogger.log(
+                    "YouTubeThumb",
+                    "POST thumbnails/set?videoId=$youtubeVideoId (${payloadBytes.size}B) -> HTTP $code"
+                )
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Thumbnail upload failed ($code): $body")
+                }
+            }
+        }
+    }
+
+    private fun compressThumbnailToJpeg(rawBytes: ByteArray): ByteArray {
+        val original = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+            ?: throw IllegalStateException("Invalid thumbnail image")
+        val maxDim = 1280
+        val scaled = if (original.width > maxDim || original.height > maxDim) {
+            val ratio = minOf(maxDim.toFloat() / original.width, maxDim.toFloat() / original.height)
+            Bitmap.createScaledBitmap(
+                original,
+                (original.width * ratio).toInt().coerceAtLeast(1),
+                (original.height * ratio).toInt().coerceAtLeast(1),
+                true
+            ).also { if (it !== original) original.recycle() }
+        } else {
+            original
+        }
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        scaled.recycle()
+        return out.toByteArray()
     }
 
     private fun initiateSession(
@@ -184,6 +273,8 @@ class YouTubeResumableUploader(
         val code = response.code
         val err = if (!response.isSuccessful) response.body?.string().orEmpty() else ""
         response.close()
+
+        DebugLogger.log("YouTubeUpload", "Init resumable session (${totalSize}B) -> HTTP $code")
 
         return if (code in 200..299 && !location.isNullOrBlank()) {
             Result.success(location)

@@ -15,7 +15,8 @@ data class PickedVideoMeta(
     val displayName: String,
     val durationMs: Long,
     val width: Int,
-    val height: Int
+    val height: Int,
+    val fileSizeBytes: Long
 )
 
 object VideoUriHelper {
@@ -45,6 +46,12 @@ object VideoUriHelper {
                     }
                 }
 
+            if (fileSize <= 0L) {
+                fileSize = runCatching {
+                    resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L
+                }.getOrDefault(0L).coerceAtLeast(0L)
+            }
+
             val retriever = MediaMetadataRetriever()
             var durationMs = 0L
             var width = 0
@@ -67,7 +74,8 @@ object VideoUriHelper {
                 displayName = displayName,
                 durationMs = durationMs,
                 width = width,
-                height = height
+                height = height,
+                fileSizeBytes = fileSize
             )
         }
 

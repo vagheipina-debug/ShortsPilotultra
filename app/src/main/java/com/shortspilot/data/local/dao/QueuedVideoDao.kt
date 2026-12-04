@@ -22,7 +22,7 @@ interface QueuedVideoDao {
     @Query("SELECT * FROM queued_videos WHERE status = 'READY' ORDER BY createdAt ASC LIMIT 1")
     suspend fun getNextReadyVideo(): QueuedVideoEntity?
 
-    @Query("SELECT scheduledPublishAt FROM queued_videos WHERE scheduledPublishAt IS NOT NULL AND status IN ('SCHEDULED', 'UPLOADING')")
+    @Query("SELECT scheduledPublishAt FROM queued_videos WHERE scheduledPublishAt IS NOT NULL AND status IN ('READY', 'SCHEDULED', 'UPLOADING')")
     suspend fun getOccupiedPublishTimestamps(): List<Long>
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
@@ -39,11 +39,12 @@ interface QueuedVideoDao {
         updatedAt: Long = System.currentTimeMillis()
     )
 
-    @Query("UPDATE queued_videos SET uploadSessionUrl = :sessionUrl, uploadedBytes = :uploadedBytes, updatedAt = :updatedAt WHERE id = :id")
+    @Query("UPDATE queued_videos SET uploadSessionUrl = :sessionUrl, uploadedBytes = :uploadedBytes, totalBytes = :totalBytes, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateUploadProgress(
         id: Long,
         sessionUrl: String?,
         uploadedBytes: Long,
+        totalBytes: Long,
         updatedAt: Long = System.currentTimeMillis()
     )
 

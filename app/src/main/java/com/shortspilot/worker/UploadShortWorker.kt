@@ -13,6 +13,7 @@ import com.shortspilot.data.local.entity.UploadHistoryEntity
 import com.shortspilot.data.remote.UploadResult
 import com.shortspilot.data.remote.YouTubeResumableUploader
 import com.shortspilot.domain.model.VideoStatus
+import com.shortspilot.util.DebugLogger
 import com.shortspilot.util.YouTubeAuthHelper
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
@@ -29,18 +30,24 @@ class UploadShortWorker(
 
         val videoId = inputData.getLong(KEY_VIDEO_ID, -1L)
         val video = if (videoId > 0L) videoDao.getById(videoId) else repo.getNextReadyVideo()
-        if (video == null) return Result.success()
+        if (video == null) {
+            DebugLogger.log("UploadWorker", "No READY video found in queue")
+            return Result.success()
+        }
 
         val titleText = video.title ?: video.displayName
+        DebugLogger.log("UploadWorker", "Starting upload for video #${video.id} ($titleText)")
         setForeground(createForegroundInfo("Preparing $titleText", 0))
 
         return when (val tokenResult = YouTubeAuthHelper.getAccessTokenSafe(applicationContext)) {
             is YouTubeAuthHelper.TokenResult.NeedsReauth -> {
+                DebugLogger.log("UploadWorker", "YouTube re-auth needed for video #${video.id}")
                 repo.updateStatus(video.id, VideoStatus.FAILED, "YouTube authorization expired. Reconnect in Settings.")
                 showReauthNotification()
                 Result.failure()
             }
             is YouTubeAuthHelper.TokenResult.Error -> {
+                DebugLogger.log("UploadWorker", "Token error, retrying: ${tokenResult.message}")
                 repo.updateStatus(video.id, VideoStatus.READY, tokenResult.message)
                 Result.retry()
             }
@@ -52,11 +59,27 @@ class UploadShortWorker(
                     setForeground(createForegroundInfo("Uploading $titleText ($pct%)", pct))
                 }) {
                     is UploadResult.Success -> {
+                        var thumbNote: String? = null
+                        if (!video.thumbnailUri.isNullOrBlank()) {
+                            setForeground(createForegroundInfo("Uploading thumbnail for $titleText", 100))
+                            val thumbRes = uploader.uploadThumbnail(
+                                youtubeVideoId = result.youtubeVideoId,
+                                thumbnailUriString = video.thumbnailUri,
+                                accessToken = tokenResult.token
+                            )
+                            if (thumbRes.isFailure) {
+                                val errMsg = thumbRes.exceptionOrNull()?.message ?: "Thumbnail upload failed"
+                                DebugLogger.log("UploadWorker", "Thumbnail warning for ${result.youtubeVideoId}: $errMsg")
+                                thumbNote = "Uploaded, but thumbnail failed: $errMsg"
+                            }
+                        }
+
+                        val latest = videoDao.getById(video.id) ?: video
                         videoDao.update(
-                            video.copy(
+                            latest.copy(
                                 status = VideoStatus.SCHEDULED,
                                 youtubeVideoId = result.youtubeVideoId,
-                                errorMessage = null,
+                                errorMessage = thumbNote,
                                 updatedAt = System.currentTimeMillis()
                             )
                         )
@@ -66,20 +89,25 @@ class UploadShortWorker(
                                 youtubeVideoId = result.youtubeVideoId,
                                 title = titleText,
                                 status = VideoStatus.SCHEDULED,
-                                publishedAt = video.scheduledPublishAt
+                                publishedAt = video.scheduledPublishAt,
+                                errorMessage = thumbNote
                             )
                         )
+                        DebugLogger.log("UploadWorker", "Video #${video.id} scheduled on YouTube (${result.youtubeVideoId})")
                         Result.success()
                     }
                     is UploadResult.QuotaExceeded -> {
+                        DebugLogger.log("UploadWorker", "Quota exceeded: ${result.message}")
                         repo.updateStatus(video.id, VideoStatus.READY, result.message)
                         Result.failure()
                     }
                     is UploadResult.RetryableError -> {
+                        DebugLogger.log("UploadWorker", "Retryable upload error: ${result.message}")
                         repo.updateStatus(video.id, VideoStatus.READY, result.message)
                         Result.retry()
                     }
                     is UploadResult.FatalError -> {
+                        DebugLogger.log("UploadWorker", "Fatal upload error: ${result.message}")
                         repo.updateStatus(video.id, VideoStatus.FAILED, result.message)
                         repo.recordHistory(
                             UploadHistoryEntity(
@@ -180,6 +208,7 @@ class UploadShortWorker(
                 ExistingWorkPolicy.APPEND_OR_REPLACE,
                 request
             )
+            DebugLogger.log("UploadWorker", "Enqueued upload work (videoId=${videoId ?: "next"})")
         }
     }
 }

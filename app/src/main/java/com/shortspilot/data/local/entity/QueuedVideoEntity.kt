@@ -21,6 +21,8 @@ data class QueuedVideoEntity(
     val scheduledPublishAt: Long? = null,
     val uploadSessionUrl: String? = null,
     val uploadedBytes: Long = 0,
+    val totalBytes: Long = 0,
+    val thumbnailUri: String? = null,
     val errorMessage: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
