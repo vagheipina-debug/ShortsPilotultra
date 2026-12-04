@@ -1,0 +1,185 @@
+package com.shortspilot.worker
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.work.*
+import com.shortspilot.ShortsPilotApp
+import com.shortspilot.data.local.entity.UploadHistoryEntity
+import com.shortspilot.data.remote.UploadResult
+import com.shortspilot.data.remote.YouTubeResumableUploader
+import com.shortspilot.domain.model.VideoStatus
+import com.shortspilot.util.YouTubeAuthHelper
+import kotlinx.coroutines.flow.first
+import java.util.concurrent.TimeUnit
+
+class UploadShortWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val app = applicationContext as ShortsPilotApp
+        val repo = app.repository
+        val videoDao = app.database.queuedVideoDao()
+
+        val videoId = inputData.getLong(KEY_VIDEO_ID, -1L)
+        val video = if (videoId > 0L) videoDao.getById(videoId) else repo.getNextReadyVideo()
+        if (video == null) return Result.success()
+
+        val titleText = video.title ?: video.displayName
+        setForeground(createForegroundInfo("Preparing $titleText", 0))
+
+        return when (val tokenResult = YouTubeAuthHelper.getAccessTokenSafe(applicationContext)) {
+            is YouTubeAuthHelper.TokenResult.NeedsReauth -> {
+                repo.updateStatus(video.id, VideoStatus.FAILED, "YouTube authorization expired. Reconnect in Settings.")
+                showReauthNotification()
+                Result.failure()
+            }
+            is YouTubeAuthHelper.TokenResult.Error -> {
+                repo.updateStatus(video.id, VideoStatus.READY, tokenResult.message)
+                Result.retry()
+            }
+            is YouTubeAuthHelper.TokenResult.Success -> {
+                repo.updateStatus(video.id, VideoStatus.UPLOADING)
+                val uploader = YouTubeResumableUploader(applicationContext, videoDao)
+                when (val result = uploader.upload(video, tokenResult.token) { uploaded, total ->
+                    val pct = ((uploaded * 100) / total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+                    setForeground(createForegroundInfo("Uploading $titleText ($pct%)", pct))
+                }) {
+                    is UploadResult.Success -> {
+                        videoDao.update(
+                            video.copy(
+                                status = VideoStatus.SCHEDULED,
+                                youtubeVideoId = result.youtubeVideoId,
+                                errorMessage = null,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        )
+                        repo.recordHistory(
+                            UploadHistoryEntity(
+                                queuedVideoId = video.id,
+                                youtubeVideoId = result.youtubeVideoId,
+                                title = titleText,
+                                status = VideoStatus.SCHEDULED,
+                                publishedAt = video.scheduledPublishAt
+                            )
+                        )
+                        Result.success()
+                    }
+                    is UploadResult.QuotaExceeded -> {
+                        repo.updateStatus(video.id, VideoStatus.READY, result.message)
+                        Result.failure()
+                    }
+                    is UploadResult.RetryableError -> {
+                        repo.updateStatus(video.id, VideoStatus.READY, result.message)
+                        Result.retry()
+                    }
+                    is UploadResult.FatalError -> {
+                        repo.updateStatus(video.id, VideoStatus.FAILED, result.message)
+                        repo.recordHistory(
+                            UploadHistoryEntity(
+                                queuedVideoId = video.id,
+                                youtubeVideoId = null,
+                                title = titleText,
+                                status = VideoStatus.FAILED,
+                                publishedAt = null,
+                                errorMessage = result.message
+                            )
+                        )
+                        Result.failure()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun createForegroundInfo(text: String, progressPercent: Int): ForegroundInfo {
+        val channelId = "shortspilot_uploads"
+        val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(channelId, "ShortsPilot Uploads", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+
+        val notification = NotificationCompat.Builder(applicationContext, channelId)
+            .setContentTitle("ShortsPilot")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setProgress(100, progressPercent, progressPercent == 0)
+            .setOngoing(true)
+            .build()
+
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(1001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            ForegroundInfo(1001, notification)
+        }
+    }
+
+    private fun showReauthNotification() {
+        val channelId = "shortspilot_alerts"
+        val manager = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(channelId, "ShortsPilot Alerts", NotificationManager.IMPORTANCE_HIGH)
+            )
+        }
+
+        val intent = applicationContext.packageManager
+            .getLaunchIntentForPackage(applicationContext.packageName)
+            ?.apply { putExtra("open_settings", true) }
+
+        val pendingIntent = PendingIntent.getActivity(
+            applicationContext,
+            0,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(applicationContext, channelId)
+            .setContentTitle("YouTube Re-authentication Needed")
+            .setContentText("Tap to open ShortsPilot and reconnect your YouTube account.")
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        manager.notify(1002, notification)
+    }
+
+    companion object {
+        const val KEY_VIDEO_ID = "video_id"
+        private const val UNIQUE_WORK_NAME = "shortspilot_upload_queue"
+
+        suspend fun enqueueUpload(context: Context, videoId: Long? = null) {
+            val app = context.applicationContext as ShortsPilotApp
+            val settings = app.repository.userSettings.first()
+
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(
+                    if (settings.wifiOnlyUpload) NetworkType.UNMETERED else NetworkType.CONNECTED
+                )
+                .build()
+
+            val data = workDataOf(KEY_VIDEO_ID to (videoId ?: -1L))
+
+            val request = OneTimeWorkRequestBuilder<UploadShortWorker>()
+                .setConstraints(constraints)
+                .setInputData(data)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .build()
+
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                UNIQUE_WORK_NAME,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
+                request
+            )
+        }
+    }
+}
