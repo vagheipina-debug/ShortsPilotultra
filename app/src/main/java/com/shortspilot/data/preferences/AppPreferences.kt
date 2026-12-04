@@ -10,6 +10,11 @@ import kotlinx.coroutines.flow.map
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "shortspilot_prefs")
 
 data class UserSettings(
+    val aiModeEnabled: Boolean = false,
+    val applySameMetadataToAll: Boolean = false,
+    val defaultTemplateTitle: String = "",
+    val defaultTemplateDescription: String = "",
+    val defaultTemplateHashtags: String = "#Shorts",
     val workerBaseUrl: String = "",
     val workerAppSecret: String = "",
     val defaultNiche: String = "General",
@@ -25,6 +30,11 @@ data class UserSettings(
 class AppPreferences(private val context: Context) {
 
     private object Keys {
+        val AI_MODE_ENABLED = booleanPreferencesKey("ai_mode_enabled")
+        val APPLY_SAME_METADATA_TO_ALL = booleanPreferencesKey("apply_same_metadata_to_all")
+        val DEFAULT_TEMPLATE_TITLE = stringPreferencesKey("default_template_title")
+        val DEFAULT_TEMPLATE_DESCRIPTION = stringPreferencesKey("default_template_description")
+        val DEFAULT_TEMPLATE_HASHTAGS = stringPreferencesKey("default_template_hashtags")
         val WORKER_BASE_URL = stringPreferencesKey("worker_base_url")
         val WORKER_APP_SECRET = stringPreferencesKey("worker_app_secret")
         val DEFAULT_NICHE = stringPreferencesKey("default_niche")
@@ -39,6 +49,11 @@ class AppPreferences(private val context: Context) {
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
         UserSettings(
+            aiModeEnabled = prefs[Keys.AI_MODE_ENABLED] ?: false,
+            applySameMetadataToAll = prefs[Keys.APPLY_SAME_METADATA_TO_ALL] ?: false,
+            defaultTemplateTitle = prefs[Keys.DEFAULT_TEMPLATE_TITLE] ?: "",
+            defaultTemplateDescription = prefs[Keys.DEFAULT_TEMPLATE_DESCRIPTION] ?: "",
+            defaultTemplateHashtags = prefs[Keys.DEFAULT_TEMPLATE_HASHTAGS] ?: "#Shorts",
             workerBaseUrl = prefs[Keys.WORKER_BASE_URL] ?: "",
             workerAppSecret = prefs[Keys.WORKER_APP_SECRET] ?: "",
             defaultNiche = prefs[Keys.DEFAULT_NICHE] ?: "General",
@@ -50,6 +65,22 @@ class AppPreferences(private val context: Context) {
             dailyUploadLimit = prefs[Keys.DAILY_UPLOAD_LIMIT] ?: 3,
             defaultPrivacyStatus = prefs[Keys.DEFAULT_PRIVACY_STATUS] ?: "private"
         )
+    }
+
+    suspend fun setAiModeEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AI_MODE_ENABLED] = enabled }
+    }
+
+    suspend fun setApplySameMetadataToAll(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.APPLY_SAME_METADATA_TO_ALL] = enabled }
+    }
+
+    suspend fun saveDefaultMetadataTemplate(title: String, description: String, hashtags: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.DEFAULT_TEMPLATE_TITLE] = title.trim()
+            prefs[Keys.DEFAULT_TEMPLATE_DESCRIPTION] = description.trim()
+            prefs[Keys.DEFAULT_TEMPLATE_HASHTAGS] = hashtags.trim().ifEmpty { "#Shorts" }
+        }
     }
 
     suspend fun setWorkerBaseUrl(url: String) {

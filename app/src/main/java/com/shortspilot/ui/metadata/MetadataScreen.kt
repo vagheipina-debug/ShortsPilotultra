@@ -3,6 +3,7 @@ package com.shortspilot.ui.metadata
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -11,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,8 +22,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.shortspilot.data.local.entity.MetadataTemplateEntity
 import com.shortspilot.util.VideoUriHelper
 import java.time.Instant
 import java.time.LocalDate
@@ -38,7 +42,9 @@ fun MetadataScreen(
     onBack: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
+    val savedTemplates by viewModel.savedTemplates.collectAsState()
     val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
 
     val istZone = remember { ZoneId.of("Asia/Kolkata") }
     val istFormatter = remember {
@@ -48,6 +54,12 @@ fun MetadataScreen(
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
     var pendingPickedDate by remember { mutableStateOf<LocalDate?>(null) }
+
+    var showSaveTemplateDialog by remember { mutableStateOf(false) }
+    var newTemplateName by remember { mutableStateOf("") }
+
+    var pendingTemplateToApply by remember { mutableStateOf<MetadataTemplateEntity?>(null) }
+    var showConfirmResetDefaultDialog by remember { mutableStateOf(false) }
 
     val thumbnailPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -62,10 +74,20 @@ fun MetadataScreen(
         if (state.savedSuccess) onBack()
     }
 
+    LaunchedEffect(state.infoMessage) {
+        state.infoMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.consumeInfoMessage()
+        }
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Metadata & AI") },
+                title = {
+                    Text(if (state.aiModeEnabled) "Metadata & AI" else "Edit Metadata")
+                },
                 navigationIcon = {
                     IconButton(
                         onClick = onBack,
@@ -92,25 +114,41 @@ fun MetadataScreen(
                 )
             }
 
-            Text(
-                text = "AI defaults: ${state.defaultNiche} • ${state.defaultLanguage} (change in Settings)",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (state.aiModeEnabled) {
+                Text(
+                    text = "AI Mode: ${state.defaultNiche} • ${state.defaultLanguage} (change in Settings)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
-            Button(
-                onClick = viewModel::generateWithGemini,
-                enabled = !state.isGenerating && state.video != null,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("generate_gemini_button")
-            ) {
-                if (state.isGenerating) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Analyzing Keyframes...")
-                } else {
-                    Text("Generate with Gemini")
+                Button(
+                    onClick = viewModel::generateWithGemini,
+                    enabled = !state.isGenerating && state.video != null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("generate_gemini_button")
+                ) {
+                    if (state.isGenerating) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Analyzing Keyframes...")
+                    } else {
+                        Text("Generate with Gemini")
+                    }
+                }
+            } else if (state.title.isBlank()) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Default Mode (No AI): Enter your title, description, and hashtags below, or apply a saved template before scheduling.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
             }
 
@@ -150,6 +188,118 @@ fun MetadataScreen(
                     .fillMaxWidth()
                     .testTag("metadata_hashtags_input")
             )
+
+            // Reusable Metadata Templates & Reset to Default Template Card
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Metadata Templates",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                newTemplateName = ""
+                                showSaveTemplateDialog = true
+                            },
+                            enabled = state.title.isNotBlank(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("save_as_template_button")
+                        ) {
+                            Text("Save as Template")
+                        }
+
+                        if (state.hasDefaultTemplate) {
+                            OutlinedButton(
+                                onClick = {
+                                    val hasUnsavedCustom = state.isCustomMetadata &&
+                                        (state.title != state.defaultTemplateTitle ||
+                                            state.description != state.defaultTemplateDescription ||
+                                            state.hashtags != state.defaultTemplateHashtags)
+                                    if (hasUnsavedCustom) {
+                                        showConfirmResetDefaultDialog = true
+                                    } else {
+                                        viewModel.resetToDefaultTemplate()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("reset_default_template_button")
+                            ) {
+                                Text("Reset to Default")
+                            }
+                        }
+                    }
+
+                    if (savedTemplates.isEmpty()) {
+                        Text(
+                            text = "No saved templates yet. Enter metadata above and tap \"Save as Template\" to reuse it later.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        HorizontalDivider()
+                        savedTemplates.forEach { template ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (state.isCustomMetadata && state.title.isNotBlank()) {
+                                            pendingTemplateToApply = template
+                                        } else {
+                                            viewModel.applySavedTemplate(template)
+                                        }
+                                    }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = template.name,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = template.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        if (state.isCustomMetadata && state.title.isNotBlank()) {
+                                            pendingTemplateToApply = template
+                                        } else {
+                                            viewModel.applySavedTemplate(template)
+                                        }
+                                    }
+                                ) {
+                                    Text("Use")
+                                }
+                                IconButton(
+                                    onClick = { viewModel.deleteTemplate(template.id) }
+                                ) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Delete template ${template.name}"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             // Manual Schedule Slot Override Card
             Card(modifier = Modifier.fillMaxWidth()) {
@@ -285,6 +435,94 @@ fun MetadataScreen(
                 Text(if (state.isSaving) "Saving..." else "Save & Mark Ready")
             }
         }
+    }
+
+    // Save Current Metadata as Named Template Dialog
+    if (showSaveTemplateDialog) {
+        AlertDialog(
+            onDismissRequest = { showSaveTemplateDialog = false },
+            title = { Text("Save Metadata Template") },
+            text = {
+                OutlinedTextField(
+                    value = newTemplateName,
+                    onValueChange = { newTemplateName = it },
+                    label = { Text("Template Name") },
+                    placeholder = { Text("e.g. Daily Tech Short") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("template_name_input")
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.saveCurrentAsTemplate(newTemplateName)
+                        showSaveTemplateDialog = false
+                    },
+                    enabled = newTemplateName.isNotBlank()
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveTemplateDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Confirm Overwrite Before Applying Saved Template
+    pendingTemplateToApply?.let { template ->
+        AlertDialog(
+            onDismissRequest = { pendingTemplateToApply = null },
+            title = { Text("Replace Edited Metadata?") },
+            text = {
+                Text("Applying \"${template.name}\" will replace your current title, description, and hashtags for this video.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.applySavedTemplate(template)
+                        pendingTemplateToApply = null
+                    }
+                ) {
+                    Text("Replace")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingTemplateToApply = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Confirm Overwrite Before Resetting to Default Template
+    if (showConfirmResetDefaultDialog) {
+        AlertDialog(
+            onDismissRequest = { showConfirmResetDefaultDialog = false },
+            title = { Text("Reset to Default Template?") },
+            text = {
+                Text("This will replace your custom edits on this video with your saved Default Template.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.resetToDefaultTemplate()
+                        showConfirmResetDefaultDialog = false
+                    }
+                ) {
+                    Text("Reset")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmResetDefaultDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (showDatePicker) {

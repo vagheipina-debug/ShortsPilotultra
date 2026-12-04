@@ -67,7 +67,15 @@ fun DashboardScreen(
                     height = meta.height,
                     totalBytes = meta.fileSizeBytes
                 )) {
-                    is EnqueueResult.Added -> onOpenMetadata(result.id)
+                    is EnqueueResult.Added -> {
+                        if (result.autoFilledFromTemplate) {
+                            snackbarHostState.showSnackbar(
+                                "Added with default template — tap video to edit anytime."
+                            )
+                        } else {
+                            onOpenMetadata(result.id)
+                        }
+                    }
                     is EnqueueResult.Duplicate -> snackbarHostState.showSnackbar("Already in queue!")
                 }
             }
@@ -83,8 +91,16 @@ fun DashboardScreen(
                     IconButton(
                         onClick = {
                             scope.launch {
-                                UploadShortWorker.enqueueUpload(context)
-                                snackbarHostState.showSnackbar("Upload worker queued")
+                                val hasReady = uiState.videos.any { it.status == VideoStatus.READY }
+                                val hasPending = uiState.videos.any { it.status == VideoStatus.PENDING }
+                                if (!hasReady && hasPending) {
+                                    snackbarHostState.showSnackbar(
+                                        "Enter metadata for pending videos before uploading."
+                                    )
+                                } else {
+                                    UploadShortWorker.enqueueUpload(context)
+                                    snackbarHostState.showSnackbar("Upload worker queued")
+                                }
                             }
                         },
                         modifier = Modifier.testTag("upload_ready_button")
@@ -121,26 +137,69 @@ fun DashboardScreen(
             )
         }
     ) { padding ->
-        if (uiState.videos.isEmpty() && !uiState.isLoading) {
-            Box(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentAlignment = Alignment.Center
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            if (uiState.settings.applySameMetadataToAll &&
+                uiState.settings.defaultTemplateTitle.isNotBlank()
             ) {
-                Text("Queue is empty. Tap + Pick Short to add a video.")
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Apply to All active",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = uiState.settings.defaultTemplateTitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(onClick = onOpenSettings) {
+                            Text("Manage")
+                        }
+                    }
+                }
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(uiState.videos, key = { it.id }) { video ->
-                    VideoQueueCard(
-                        video = video,
-                        onClick = { onOpenMetadata(video.id) },
-                        onDelete = { viewModel.removeVideo(video.id) },
-                        onRetry = { viewModel.retryVideo(video.id) }
-                    )
+
+            if (uiState.videos.isEmpty() && !uiState.isLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Queue is empty. Tap + Pick Short to add a video.")
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(uiState.videos, key = { it.id }) { video ->
+                        VideoQueueCard(
+                            video = video,
+                            onClick = { onOpenMetadata(video.id) },
+                            onDelete = { viewModel.removeVideo(video.id) },
+                            onRetry = { viewModel.retryVideo(video.id) }
+                        )
+                    }
                 }
             }
         }
@@ -177,10 +236,20 @@ private fun VideoQueueCard(
                 )
                 Spacer(Modifier.height(4.dp))
                 val thumbLabel = if (!video.thumbnailUri.isNullOrBlank()) " • Custom thumb" else ""
+                val editLabel = if (video.hasCustomMetadata) " • Edited" else ""
                 Text(
-                    text = "Status: ${video.status} • ${video.durationMs / 1000}s (${video.width}x${video.height})$thumbLabel",
+                    text = "Status: ${video.status} • ${video.durationMs / 1000}s (${video.width}x${video.height})$editLabel$thumbLabel",
                     style = MaterialTheme.typography.bodySmall
                 )
+
+                if (video.status == VideoStatus.PENDING && video.title.isNullOrBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Metadata missing — tap to enter title & description",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
 
                 if (video.status == VideoStatus.UPLOADING) {
                     Spacer(Modifier.height(8.dp))

@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.shortspilot.data.local.entity.MetadataTemplateEntity
 import com.shortspilot.data.local.entity.QueuedVideoEntity
 import com.shortspilot.data.remote.MetadataRequest
 import com.shortspilot.data.remote.NetworkModule
@@ -13,9 +14,11 @@ import com.shortspilot.data.repository.ShortsRepository
 import com.shortspilot.util.DebugLogger
 import com.shortspilot.util.KeyframeExtractor
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -27,11 +30,18 @@ data class MetadataUiState(
     val scheduledPublishAt: Long? = null,
     val isManualScheduleOverride: Boolean = false,
     val thumbnailUri: String? = null,
+    val aiModeEnabled: Boolean = false,
+    val hasDefaultTemplate: Boolean = false,
+    val defaultTemplateTitle: String = "",
+    val defaultTemplateDescription: String = "",
+    val defaultTemplateHashtags: String = "#Shorts",
+    val isCustomMetadata: Boolean = false,
     val defaultNiche: String = "General",
     val defaultLanguage: String = "English",
     val isGenerating: Boolean = false,
     val isSaving: Boolean = false,
     val error: String? = null,
+    val infoMessage: String? = null,
     val savedSuccess: Boolean = false
 )
 
@@ -43,6 +53,13 @@ class MetadataViewModel(
 
     private val _uiState = MutableStateFlow(MetadataUiState())
     val uiState: StateFlow<MetadataUiState> = _uiState.asStateFlow()
+
+    val savedTemplates: StateFlow<List<MetadataTemplateEntity>> = repository.metadataTemplates
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
 
     init {
         viewModelScope.launch {
@@ -61,6 +78,12 @@ class MetadataViewModel(
                         scheduledPublishAt = initialSlot,
                         isManualScheduleOverride = video.scheduledPublishAt != null,
                         thumbnailUri = video.thumbnailUri,
+                        aiModeEnabled = settings.aiModeEnabled,
+                        hasDefaultTemplate = settings.defaultTemplateTitle.isNotBlank(),
+                        defaultTemplateTitle = settings.defaultTemplateTitle,
+                        defaultTemplateDescription = settings.defaultTemplateDescription,
+                        defaultTemplateHashtags = settings.defaultTemplateHashtags,
+                        isCustomMetadata = video.hasCustomMetadata,
                         defaultNiche = settings.defaultNiche,
                         defaultLanguage = settings.defaultLanguage
                     )
@@ -71,9 +94,84 @@ class MetadataViewModel(
         }
     }
 
-    fun updateTitle(value: String) = _uiState.update { it.copy(title = value) }
-    fun updateDescription(value: String) = _uiState.update { it.copy(description = value) }
-    fun updateHashtags(value: String) = _uiState.update { it.copy(hashtags = value) }
+    fun consumeInfoMessage() = _uiState.update { it.copy(infoMessage = null) }
+
+    fun updateTitle(value: String) = _uiState.update {
+        it.copy(title = value, isCustomMetadata = true, error = null)
+    }
+
+    fun updateDescription(value: String) = _uiState.update {
+        it.copy(description = value, isCustomMetadata = true)
+    }
+
+    fun updateHashtags(value: String) = _uiState.update {
+        it.copy(hashtags = value, isCustomMetadata = true)
+    }
+
+    fun applySavedTemplate(template: MetadataTemplateEntity) {
+        _uiState.update {
+            it.copy(
+                title = template.title,
+                description = template.description,
+                hashtags = template.hashtags,
+                isCustomMetadata = true,
+                error = null,
+                infoMessage = "Applied template \"${template.name}\""
+            )
+        }
+        DebugLogger.log("Template", "Applied saved template '${template.name}' to video #$videoId")
+    }
+
+    fun saveCurrentAsTemplate(name: String) {
+        val state = _uiState.value
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) {
+            _uiState.update { it.copy(error = "Template name cannot be empty") }
+            return
+        }
+        if (state.title.isBlank()) {
+            _uiState.update { it.copy(error = "Enter a title before saving as a template") }
+            return
+        }
+        viewModelScope.launch {
+            repository.saveMetadataTemplate(
+                name = cleanName,
+                title = state.title,
+                description = state.description,
+                hashtags = state.hashtags
+            )
+            DebugLogger.log("Template", "Saved reusable template '$cleanName'")
+            _uiState.update { it.copy(error = null, infoMessage = "Saved template \"$cleanName\"") }
+        }
+    }
+
+    fun deleteTemplate(templateId: Long) {
+        viewModelScope.launch {
+            repository.deleteMetadataTemplate(templateId)
+            _uiState.update { it.copy(infoMessage = "Template deleted") }
+        }
+    }
+
+    fun resetToDefaultTemplate() {
+        val state = _uiState.value
+        if (!state.hasDefaultTemplate) {
+            _uiState.update {
+                it.copy(error = "No Default Template saved yet. Set one in Settings.")
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                title = it.defaultTemplateTitle,
+                description = it.defaultTemplateDescription,
+                hashtags = it.defaultTemplateHashtags,
+                isCustomMetadata = false,
+                error = null,
+                infoMessage = "Reset to Default Template"
+            )
+        }
+        DebugLogger.log("Template", "Reset video #$videoId metadata to Default Template")
+    }
 
     fun setCustomSchedule(utcMillis: Long) {
         val minLeadMillis = System.currentTimeMillis() + 5 * 60 * 1000L
@@ -112,6 +210,12 @@ class MetadataViewModel(
         val video = _uiState.value.video ?: return
         viewModelScope.launch {
             val settings = repository.userSettings.first()
+            if (!settings.aiModeEnabled) {
+                _uiState.update {
+                    it.copy(error = "Default Mode (No AI) is active. Enter metadata manually or enable AI Mode in Settings.")
+                }
+                return@launch
+            }
             if (settings.workerBaseUrl.isBlank()) {
                 _uiState.update { it.copy(error = "Set your Cloudflare Worker URL in Settings first.") }
                 return@launch
@@ -173,6 +277,7 @@ class MetadataViewModel(
                         title = body.title,
                         description = body.description,
                         hashtags = body.hashtags.joinToString(" "),
+                        isCustomMetadata = true,
                         isGenerating = false
                     )
                 }
@@ -189,7 +294,7 @@ class MetadataViewModel(
     fun saveAsReady() {
         val state = _uiState.value
         if (state.title.isBlank()) {
-            _uiState.update { it.copy(error = "Title cannot be empty") }
+            _uiState.update { it.copy(error = "Please enter a title before saving.") }
             return
         }
         val minLeadMillis = System.currentTimeMillis() + 5 * 60 * 1000L
@@ -207,11 +312,12 @@ class MetadataViewModel(
                 hashtags = state.hashtags,
                 autoAssignSlot = !state.isManualScheduleOverride,
                 scheduledPublishAtOverride = state.scheduledPublishAt,
-                thumbnailUri = state.thumbnailUri
+                thumbnailUri = state.thumbnailUri,
+                isCustomMetadata = state.isCustomMetadata
             )
             DebugLogger.log(
                 "Metadata",
-                "Saved video #$videoId as READY (manualSlot=${state.isManualScheduleOverride}, hasThumb=${state.thumbnailUri != null})"
+                "Saved video #$videoId as READY (custom=${state.isCustomMetadata}, manualSlot=${state.isManualScheduleOverride}, hasThumb=${state.thumbnailUri != null})"
             )
             _uiState.update { it.copy(isSaving = false, savedSuccess = true) }
         }

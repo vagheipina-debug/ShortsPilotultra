@@ -13,6 +13,12 @@ interface QueuedVideoDao {
     @Query("SELECT * FROM queued_videos WHERE status IN (:statuses) ORDER BY createdAt ASC")
     fun observeByStatuses(statuses: List<String>): Flow<List<QueuedVideoEntity>>
 
+    @Query("SELECT * FROM queued_videos WHERE status IN (:statuses) ORDER BY createdAt ASC")
+    suspend fun getByStatuses(statuses: List<String>): List<QueuedVideoEntity>
+
+    @Query("SELECT COUNT(*) FROM queued_videos WHERE status IN ('PENDING', 'READY', 'FAILED') AND hasCustomMetadata = 1")
+    suspend fun countEditableWithCustomMetadata(): Int
+
     @Query("SELECT * FROM queued_videos WHERE id = :id")
     suspend fun getById(id: Long): QueuedVideoEntity?
 

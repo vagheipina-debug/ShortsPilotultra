@@ -29,10 +29,32 @@ class UploadShortWorker(
         val videoDao = app.database.queuedVideoDao()
 
         val videoId = inputData.getLong(KEY_VIDEO_ID, -1L)
-        val video = if (videoId > 0L) videoDao.getById(videoId) else repo.getNextReadyVideo()
+        var video = if (videoId > 0L) videoDao.getById(videoId) else repo.getNextReadyVideo()
         if (video == null) {
             DebugLogger.log("UploadWorker", "No READY video found in queue")
             return Result.success()
+        }
+
+        // Guard: ensure metadata exists (never auto-call AI in Default Mode)
+        if (video.title.isNullOrBlank()) {
+            val settings = repo.userSettings.first()
+            if (settings.applySameMetadataToAll && settings.defaultTemplateTitle.isNotBlank()) {
+                val updated = video.copy(
+                    title = settings.defaultTemplateTitle,
+                    description = settings.defaultTemplateDescription,
+                    hashtags = settings.defaultTemplateHashtags,
+                    hasCustomMetadata = false,
+                    updatedAt = System.currentTimeMillis()
+                )
+                videoDao.update(updated)
+                video = updated
+                DebugLogger.log("UploadWorker", "Applied saved default template to video #${video.id}")
+            } else {
+                val msg = "Metadata missing. Open this video to enter title, description, and hashtags."
+                DebugLogger.log("UploadWorker", "Blocked upload for video #${video.id}: $msg")
+                repo.updateStatus(video.id, VideoStatus.PENDING, msg)
+                return Result.failure()
+            }
         }
 
         val titleText = video.title ?: video.displayName
@@ -64,7 +86,7 @@ class UploadShortWorker(
                             setForeground(createForegroundInfo("Uploading thumbnail for $titleText", 100))
                             val thumbRes = uploader.uploadThumbnail(
                                 youtubeVideoId = result.youtubeVideoId,
-                                thumbnailUriString = video.thumbnailUri,
+                                thumbnailUriString = video.thumbnailUri!!,
                                 accessToken = tokenResult.token
                             )
                             if (thumbRes.isFailure) {
