@@ -1,0 +1,17 @@
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+captures/
+.navigation/
+output.json
+*.jks
+*.keystore
+*.env
+.dev.vars
+shortspilot-worker/node_modules/
+shortspilot-worker/.wrangler/
+.DS_Store
+Thumbs.db
