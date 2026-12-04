@@ -252,6 +252,19 @@ class ShortsRepository(
     suspend fun setWifiOnlyUpload(enabled: Boolean) = prefs.setWifiOnlyUpload(enabled)
     suspend fun setAutoScheduleEnabled(enabled: Boolean) = prefs.setAutoScheduleEnabled(enabled)
     suspend fun setDailyUploadLimit(limit: Int) = prefs.setDailyUploadLimit(limit)
-    suspend fun setConnectedAccount(email: String?, channelName: String?) =
-        prefs.setConnectedAccount(email, channelName)
+    suspend fun setConnectedAccount(
+        email: String?,
+        channelName: String?,
+        channelAvatarUrl: String? = null,
+        channelId: String? = null,
+        needsReauth: Boolean = false
+    ) = prefs.setConnectedAccount(
+        email = email,
+        channelName = channelName,
+        channelAvatarUrl = channelAvatarUrl,
+        channelId = channelId,
+        needsReauth = needsReauth
+    )
+
+    suspend fun setAuthNeedsReauth(needsReauth: Boolean) = prefs.setAuthNeedsReauth(needsReauth)
 }

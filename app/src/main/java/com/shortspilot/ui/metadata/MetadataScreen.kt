@@ -2,18 +2,18 @@ package com.shortspilot.ui.metadata
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,16 +22,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.shortspilot.data.local.entity.MetadataTemplateEntity
+import com.shortspilot.ui.components.StudioCard
+import com.shortspilot.ui.components.StudioSectionHeader
+import com.shortspilot.ui.components.StudioStatusPill
+import com.shortspilot.ui.theme.*
 import com.shortspilot.util.VideoUriHelper
 import java.time.Instant
-import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
-import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
@@ -48,21 +48,19 @@ fun MetadataScreen(
 
     val istZone = remember { ZoneId.of("Asia/Kolkata") }
     val istFormatter = remember {
-        DateTimeFormatter.ofPattern("dd MMM yyyy, hh:mm a 'IST'").withZone(istZone)
+        DateTimeFormatter.ofPattern("EEE, dd MMM yyyy • hh:mm a 'IST'").withZone(istZone)
     }
 
     var showDatePicker by remember { mutableStateOf(false) }
+    var pendingPickedDateUtcMillis by remember { mutableStateOf<Long?>(null) }
     var showTimePicker by remember { mutableStateOf(false) }
-    var pendingPickedDate by remember { mutableStateOf<LocalDate?>(null) }
-
     var showSaveTemplateDialog by remember { mutableStateOf(false) }
-    var newTemplateName by remember { mutableStateOf("") }
+    var templateNameInput by remember { mutableStateOf("") }
+    var showResetConfirmDialog by remember { mutableStateOf(false) }
 
-    var pendingTemplateToApply by remember { mutableStateOf<MetadataTemplateEntity?>(null) }
-    var showConfirmResetDefaultDialog by remember { mutableStateOf(false) }
-
-    val thumbnailPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+    // Google Play Policy compliant Android Photo Picker (zero storage permission needed)
+    val thumbPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
             VideoUriHelper.takePersistableReadPermission(context, uri)
@@ -75,25 +73,27 @@ fun MetadataScreen(
     }
 
     LaunchedEffect(state.infoMessage) {
-        state.infoMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
-            viewModel.consumeInfoMessage()
-        }
+        val msg = state.infoMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.consumeInfoMessage()
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = {
-                    Text(if (state.aiModeEnabled) "Metadata & AI" else "Edit Metadata")
-                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground
+                ),
+                title = { Text("Metadata Editor", style = MaterialTheme.typography.titleLarge) },
                 navigationIcon = {
                     IconButton(
                         onClick = onBack,
                         modifier = Modifier.testTag("metadata_back_button")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
                 }
             )
@@ -103,501 +103,446 @@ fun MetadataScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(16.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .widthIn(max = 640.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Clip Summary Card
             state.video?.let { video ->
-                Text(
-                    text = "${video.displayName} • ${video.durationMs / 1000}s",
-                    style = MaterialTheme.typography.labelLarge
+                StudioCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = video.displayName,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "${video.durationMs / 1000}s • ${video.width}×${video.height}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        StudioStatusPill(
+                            label = if (state.aiModeEnabled) "AI MODE" else "DEFAULT • NO AI",
+                            textColor = if (state.aiModeEnabled) StudioTertiary else StudioEmerald,
+                            backgroundColor = if (state.aiModeEnabled) StudioTertiaryContainer else StudioEmeraldContainer
+                        )
+                    }
+                }
+            }
+
+            // Optional AI Generator Card (strictly shown only when AI Mode is enabled)
+            if (state.aiModeEnabled) {
+                StudioCard(
+                    containerColor = StudioTertiaryContainer.copy(alpha = 0.55f),
+                    borderColor = StudioTertiary.copy(alpha = 0.4f)
+                ) {
+                    StudioSectionHeader(
+                        title = "AI Metadata Assistant",
+                        subtitle = "${state.defaultNiche} • ${state.defaultLanguage}",
+                        icon = Icons.Rounded.AutoAwesome
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = { viewModel.generateWithGemini() },
+                        enabled = !state.isGenerating,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("generate_ai_button")
+                    ) {
+                        if (state.isGenerating) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text("Analyzing Keyframes…")
+                        } else {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Generate Title, Description & Tags")
+                        }
+                    }
+                }
+            }
+
+            // Saved Templates & Reset to Default Template
+            StudioCard {
+                StudioSectionHeader(
+                    title = "Metadata Templates",
+                    subtitle = "Apply a saved template or reset to your Default Template",
+                    icon = Icons.Rounded.Bookmarks
+                )
+                Spacer(Modifier.height(12.dp))
+
+                if (savedTemplates.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(savedTemplates, key = { it.id }) { tpl ->
+                            InputChip(
+                                selected = false,
+                                onClick = { viewModel.applySavedTemplate(tpl) },
+                                label = { Text(tpl.name) },
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { viewModel.deleteTemplate(tpl.id) },
+                                        modifier = Modifier.size(20.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Delete template ${tpl.name}",
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.testTag("template_chip_${tpl.id}")
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            templateNameInput = ""
+                            showSaveTemplateDialog = true
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("save_template_button")
+                    ) {
+                        Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save Template")
+                    }
+                    if (state.hasDefaultTemplate) {
+                        OutlinedButton(
+                            onClick = {
+                                if (state.isCustomMetadata && state.title.isNotBlank()) {
+                                    showResetConfirmDialog = true
+                                } else {
+                                    viewModel.resetToDefaultTemplate()
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("reset_default_template_button")
+                        ) {
+                            Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Reset Default")
+                        }
+                    }
+                }
+            }
+
+            // Title, Description & Hashtags Form
+            StudioCard {
+                StudioSectionHeader(
+                    title = "Video Details",
+                    subtitle = "Visible on YouTube Shorts when published",
+                    icon = Icons.Rounded.EditNote
+                )
+                Spacer(Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = state.title,
+                    onValueChange = viewModel::updateTitle,
+                    label = { Text("Title (${state.title.length}/100)") },
+                    placeholder = { Text("Enter a punchy Shorts title…") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("title_input")
+                )
+                Spacer(Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = state.description,
+                    onValueChange = viewModel::updateDescription,
+                    label = { Text("Description") },
+                    placeholder = { Text("Add context, credits, or links…") },
+                    minLines = 3,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("description_input")
+                )
+                Spacer(Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = state.hashtags,
+                    onValueChange = viewModel::updateHashtags,
+                    label = { Text("Hashtags") },
+                    placeholder = { Text("#Shorts #Trending") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("hashtags_input")
                 )
             }
 
-            if (state.aiModeEnabled) {
-                Text(
-                    text = "AI Mode: ${state.defaultNiche} • ${state.defaultLanguage} (change in Settings)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            // Scheduled Publish Slot Override Card
+            StudioCard {
+                StudioSectionHeader(
+                    title = "Publish Slot (IST)",
+                    subtitle = if (state.isManualScheduleOverride) "Custom date & time selected" else "Auto-assigned next available slot",
+                    icon = Icons.Rounded.EventAvailable
                 )
-
-                Button(
-                    onClick = viewModel::generateWithGemini,
-                    enabled = !state.isGenerating && state.video != null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("generate_gemini_button")
-                ) {
-                    if (state.isGenerating) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Analyzing Keyframes...")
-                    } else {
-                        Text("Generate with Gemini")
-                    }
-                }
-            } else if (state.title.isBlank()) {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer
-                    ),
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Default Mode (No AI): Enter your title, description, and hashtags below, or apply a saved template before scheduling.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        text = state.scheduledPublishAt?.let { istFormatter.format(Instant.ofEpochMilli(it)) }
+                            ?: "No slot assigned (uploads as private draft)",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = StudioSecondary,
                         modifier = Modifier.padding(12.dp)
                     )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = { showDatePicker = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("change_slot_button")
+                    ) {
+                        Icon(Icons.Rounded.EditCalendar, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Change Slot")
+                    }
+                    if (state.isManualScheduleOverride) {
+                        OutlinedButton(
+                            onClick = { viewModel.resetToAutoSchedule() },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("auto_slot_button")
+                        ) {
+                            Text("Use Auto Slot")
+                        }
+                    }
+                }
+            }
+
+            // Custom Thumbnail Card
+            StudioCard {
+                StudioSectionHeader(
+                    title = "Custom Thumbnail (Optional)",
+                    subtitle = "Uploaded right after the video finishes",
+                    icon = Icons.Rounded.Image
+                )
+                Spacer(Modifier.height(12.dp))
+                if (!state.thumbnailUri.isNullOrBlank()) {
+                    AsyncImage(
+                        model = Uri.parse(state.thumbnailUri),
+                        contentDescription = "Selected custom thumbnail",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            thumbPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("pick_thumbnail_button")
+                    ) {
+                        Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (state.thumbnailUri == null) "Pick Thumbnail" else "Replace")
+                    }
+                    if (state.thumbnailUri != null) {
+                        OutlinedButton(
+                            onClick = { viewModel.setThumbnailUri(null) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("remove_thumbnail_button")
+                        ) {
+                            Text("Remove")
+                        }
+                    }
                 }
             }
 
             state.error?.let { err ->
-                Text(
-                    text = err,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-
-            OutlinedTextField(
-                value = state.title,
-                onValueChange = viewModel::updateTitle,
-                label = { Text("Title (${state.title.length}/60)") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("metadata_title_input")
-            )
-
-            OutlinedTextField(
-                value = state.description,
-                onValueChange = viewModel::updateDescription,
-                label = { Text("Description") },
-                minLines = 3,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("metadata_description_input")
-            )
-
-            OutlinedTextField(
-                value = state.hashtags,
-                onValueChange = viewModel::updateHashtags,
-                label = { Text("Hashtags") },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("metadata_hashtags_input")
-            )
-
-            // Reusable Metadata Templates & Reset to Default Template Card
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                StudioCard(
+                    containerColor = StudioRoseContainer,
+                    borderColor = StudioRose.copy(alpha = 0.55f)
                 ) {
                     Text(
-                        text = "Metadata Templates",
-                        style = MaterialTheme.typography.titleSmall
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer
                     )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                newTemplateName = ""
-                                showSaveTemplateDialog = true
-                            },
-                            enabled = state.title.isNotBlank(),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("save_as_template_button")
-                        ) {
-                            Text("Save as Template")
-                        }
-
-                        if (state.hasDefaultTemplate) {
-                            OutlinedButton(
-                                onClick = {
-                                    val hasUnsavedCustom = state.isCustomMetadata &&
-                                        (state.title != state.defaultTemplateTitle ||
-                                            state.description != state.defaultTemplateDescription ||
-                                            state.hashtags != state.defaultTemplateHashtags)
-                                    if (hasUnsavedCustom) {
-                                        showConfirmResetDefaultDialog = true
-                                    } else {
-                                        viewModel.resetToDefaultTemplate()
-                                    }
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("reset_default_template_button")
-                            ) {
-                                Text("Reset to Default")
-                            }
-                        }
-                    }
-
-                    if (savedTemplates.isEmpty()) {
-                        Text(
-                            text = "No saved templates yet. Enter metadata above and tap \"Save as Template\" to reuse it later.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        HorizontalDivider()
-                        savedTemplates.forEach { template ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        if (state.isCustomMetadata && state.title.isNotBlank()) {
-                                            pendingTemplateToApply = template
-                                        } else {
-                                            viewModel.applySavedTemplate(template)
-                                        }
-                                    }
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = template.name,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = template.title,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                TextButton(
-                                    onClick = {
-                                        if (state.isCustomMetadata && state.title.isNotBlank()) {
-                                            pendingTemplateToApply = template
-                                        } else {
-                                            viewModel.applySavedTemplate(template)
-                                        }
-                                    }
-                                ) {
-                                    Text("Use")
-                                }
-                                IconButton(
-                                    onClick = { viewModel.deleteTemplate(template.id) }
-                                ) {
-                                    Icon(
-                                        Icons.Default.Delete,
-                                        contentDescription = "Delete template ${template.name}"
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Manual Schedule Slot Override Card
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Publish Schedule (IST)",
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        AssistChip(
-                            onClick = { showDatePicker = true },
-                            label = { Text(if (state.isManualScheduleOverride) "Custom" else "Auto") }
-                        )
-                    }
-
-                    Text(
-                        text = state.scheduledPublishAt?.let {
-                            istFormatter.format(Instant.ofEpochMilli(it))
-                        } ?: "No publish time assigned (stays private)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { showDatePicker = true },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("change_schedule_button")
-                        ) {
-                            Icon(
-                                Icons.Default.DateRange,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Change Slot")
-                        }
-                        if (state.isManualScheduleOverride) {
-                            TextButton(
-                                onClick = viewModel::resetToAutoSchedule,
-                                modifier = Modifier.testTag("reset_auto_schedule_button")
-                            ) {
-                                Icon(
-                                    Icons.Default.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text("Auto")
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Custom Thumbnail Card (Optional)
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Custom Thumbnail (Optional)",
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        if (!state.thumbnailUri.isNullOrBlank()) {
-                            IconButton(
-                                onClick = { viewModel.setThumbnailUri(null) },
-                                modifier = Modifier.testTag("remove_thumbnail_button")
-                            ) {
-                                Icon(Icons.Default.Close, contentDescription = "Remove Thumbnail")
-                            }
-                        }
-                    }
-
-                    if (!state.thumbnailUri.isNullOrBlank()) {
-                        AsyncImage(
-                            model = Uri.parse(state.thumbnailUri),
-                            contentDescription = "Selected custom thumbnail preview",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(180.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                        )
-                    } else {
-                        Text(
-                            text = "Pick a JPEG or PNG image (max 2 MB) to upload as the YouTube thumbnail.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            thumbnailPicker.launch(arrayOf("image/jpeg", "image/png"))
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("pick_thumbnail_button")
-                    ) {
-                        Text(
-                            if (state.thumbnailUri.isNullOrBlank()) "Pick Thumbnail Image"
-                            else "Change Thumbnail Image"
-                        )
-                    }
                 }
             }
 
             Button(
-                onClick = viewModel::saveAsReady,
+                onClick = { viewModel.saveAsReady() },
                 enabled = !state.isSaving && state.title.isNotBlank(),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 52.dp)
                     .testTag("save_ready_button")
             ) {
-                Text(if (state.isSaving) "Saving..." else "Save & Mark Ready")
+                Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (state.isSaving) "Saving…" else "Save & Mark READY")
             }
+
+            Spacer(Modifier.height(16.dp))
         }
     }
 
-    // Save Current Metadata as Named Template Dialog
-    if (showSaveTemplateDialog) {
-        AlertDialog(
-            onDismissRequest = { showSaveTemplateDialog = false },
-            title = { Text("Save Metadata Template") },
-            text = {
-                OutlinedTextField(
-                    value = newTemplateName,
-                    onValueChange = { newTemplateName = it },
-                    label = { Text("Template Name") },
-                    placeholder = { Text("e.g. Daily Tech Short") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("template_name_input")
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.saveCurrentAsTemplate(newTemplateName)
-                        showSaveTemplateDialog = false
-                    },
-                    enabled = newTemplateName.isNotBlank()
-                ) {
-                    Text("Save")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSaveTemplateDialog = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
-    // Confirm Overwrite Before Applying Saved Template
-    pendingTemplateToApply?.let { template ->
-        AlertDialog(
-            onDismissRequest = { pendingTemplateToApply = null },
-            title = { Text("Replace Edited Metadata?") },
-            text = {
-                Text("Applying \"${template.name}\" will replace your current title, description, and hashtags for this video.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.applySavedTemplate(template)
-                        pendingTemplateToApply = null
-                    }
-                ) {
-                    Text("Replace")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingTemplateToApply = null }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
-    // Confirm Overwrite Before Resetting to Default Template
-    if (showConfirmResetDefaultDialog) {
-        AlertDialog(
-            onDismissRequest = { showConfirmResetDefaultDialog = false },
-            title = { Text("Reset to Default Template?") },
-            text = {
-                Text("This will replace your custom edits on this video with your saved Default Template.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.resetToDefaultTemplate()
-                        showConfirmResetDefaultDialog = false
-                    }
-                ) {
-                    Text("Reset")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showConfirmResetDefaultDialog = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
+    // Date Picker Dialog
     if (showDatePicker) {
-        val initialZoned = remember(state.scheduledPublishAt) {
-            Instant.ofEpochMilli(state.scheduledPublishAt ?: (System.currentTimeMillis() + 3600_000L))
-                .atZone(istZone)
-        }
-        val initialUtcDateMillis = remember(initialZoned) {
-            initialZoned.toLocalDate().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-        }
-        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtcDateMillis)
-
+        val initialDateMillis = state.scheduledPublishAt ?: System.currentTimeMillis()
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialDateMillis)
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        val selectedMillis = datePickerState.selectedDateMillis
-                        if (selectedMillis != null) {
-                            pendingPickedDate = Instant.ofEpochMilli(selectedMillis)
-                                .atZone(ZoneOffset.UTC)
-                                .toLocalDate()
-                            showDatePicker = false
-                            showTimePicker = true
-                        }
-                    }
-                ) {
-                    Text("Next")
-                }
+                TextButton(onClick = {
+                    pendingPickedDateUtcMillis = datePickerState.selectedDateMillis ?: initialDateMillis
+                    showDatePicker = false
+                    showTimePicker = true
+                }) { Text("Next") }
             },
             dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) {
-                    Text("Cancel")
-                }
+                TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
             }
         ) {
             DatePicker(state = datePickerState)
         }
     }
 
-    if (showTimePicker && pendingPickedDate != null) {
-        val currentZoned = remember(state.scheduledPublishAt) {
-            Instant.ofEpochMilli(state.scheduledPublishAt ?: (System.currentTimeMillis() + 3600_000L))
-                .atZone(istZone)
-        }
+    // Time Picker Dialog
+    if (showTimePicker) {
+        val baseInstant = Instant.ofEpochMilli(state.scheduledPublishAt ?: (System.currentTimeMillis() + 30 * 60_000L))
+        val baseZdt = baseInstant.atZone(istZone)
         val timePickerState = rememberTimePickerState(
-            initialHour = currentZoned.hour,
-            initialMinute = currentZoned.minute,
-            is24Hour = true
+            initialHour = baseZdt.hour,
+            initialMinute = baseZdt.minute,
+            is24Hour = false
         )
-
         AlertDialog(
             onDismissRequest = { showTimePicker = false },
-            title = { Text("Pick Publish Time (IST)") },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Select Publish Time (IST)") },
             text = { TimePicker(state = timePickerState) },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        val date = pendingPickedDate!!
-                        val chosenInstant = ZonedDateTime.of(
-                            date,
-                            LocalTime.of(timePickerState.hour, timePickerState.minute),
-                            istZone
-                        ).toInstant()
-                        viewModel.setCustomSchedule(chosenInstant.toEpochMilli())
-                        showTimePicker = false
-                    }
-                ) {
-                    Text("Apply")
-                }
+                TextButton(onClick = {
+                    val pickedDate = Instant.ofEpochMilli(pendingPickedDateUtcMillis ?: System.currentTimeMillis())
+                        .atZone(ZoneId.of("UTC"))
+                        .toLocalDate()
+                    val combinedIst = ZonedDateTime.of(
+                        pickedDate,
+                        LocalTime.of(timePickerState.hour, timePickerState.minute),
+                        istZone
+                    )
+                    viewModel.setCustomSchedule(combinedIst.toInstant().toEpochMilli())
+                    showTimePicker = false
+                }) { Text("Set Slot") }
             },
             dismissButton = {
-                TextButton(onClick = { showTimePicker = false }) {
-                    Text("Cancel")
-                }
+                TextButton(onClick = { showTimePicker = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Save Template Dialog
+    if (showSaveTemplateDialog) {
+        AlertDialog(
+            onDismissRequest = { showSaveTemplateDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Save Reusable Template") },
+            text = {
+                OutlinedTextField(
+                    value = templateNameInput,
+                    onValueChange = { templateNameInput = it },
+                    label = { Text("Template Name") },
+                    placeholder = { Text("e.g., Daily Facts, Tech Tip") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.saveCurrentAsTemplate(templateNameInput)
+                    showSaveTemplateDialog = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveTemplateDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Confirm Reset to Default Template (never overwrite individual edits without asking)
+    if (showResetConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirmDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Reset to Default Template?") },
+            text = {
+                Text("This video has individually edited metadata. Replace it with your saved Default Template?")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showResetConfirmDialog = false
+                    viewModel.resetToDefaultTemplate()
+                }) { Text("Replace") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirmDialog = false }) { Text("Keep Edits") }
             }
         )
     }

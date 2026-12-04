@@ -3,28 +3,37 @@ package com.shortspilot.ui.dashboard
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Send
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.shortspilot.data.local.entity.QueuedVideoEntity
 import com.shortspilot.data.repository.EnqueueResult
 import com.shortspilot.data.repository.ShortsRepository
 import com.shortspilot.domain.model.VideoStatus
+import com.shortspilot.ui.components.ChannelAvatar
+import com.shortspilot.ui.components.StudioCard
+import com.shortspilot.ui.components.StudioStatusPill
+import com.shortspilot.ui.components.VideoStatusBadge
+import com.shortspilot.ui.theme.*
 import com.shortspilot.util.VideoUriHelper
 import com.shortspilot.worker.UploadShortWorker
 import kotlinx.coroutines.launch
@@ -33,30 +42,68 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+private enum class QueueFilter(val label: String) {
+    ALL("All"),
+    PENDING("Needs Info"),
+    READY("Ready"),
+    UPLOADING("Uploading"),
+    SCHEDULED("Scheduled"),
+    FAILED("Failed")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     viewModel: DashboardViewModel,
     repository: ShortsRepository,
     onOpenMetadata: (Long) -> Unit,
-    onOpenSchedule: () -> Unit,
-    onOpenHistory: () -> Unit,
+    onOpenConnect: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    var selectedFilter by remember { mutableStateOf(QueueFilter.ALL) }
 
-    val videoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            scope.launch {
+    val filteredVideos by remember(uiState.videos, selectedFilter) {
+        derivedStateOf {
+            when (selectedFilter) {
+                QueueFilter.ALL -> uiState.videos
+                QueueFilter.PENDING -> uiState.videos.filter { it.status == VideoStatus.PENDING }
+                QueueFilter.READY -> uiState.videos.filter { it.status == VideoStatus.READY }
+                QueueFilter.UPLOADING -> uiState.videos.filter { it.status == VideoStatus.UPLOADING }
+                QueueFilter.SCHEDULED -> uiState.videos.filter {
+                    it.status == VideoStatus.SCHEDULED || it.status == VideoStatus.PUBLISHED
+                }
+                QueueFilter.FAILED -> uiState.videos.filter { it.status == VideoStatus.FAILED }
+            }
+        }
+    }
+
+    val readyCount = remember(uiState.videos) { uiState.videos.count { it.status == VideoStatus.READY } }
+    val scheduledCount = remember(uiState.videos) {
+        uiState.videos.count { it.status == VideoStatus.SCHEDULED || it.status == VideoStatus.PUBLISHED }
+    }
+    val failedCount = remember(uiState.videos) { uiState.videos.count { it.status == VideoStatus.FAILED } }
+
+    // Multi-video selection launcher preserving persistable read permission & duplicate protection
+    val multiVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            var addedCount = 0
+            var duplicateCount = 0
+            var autoFilledCount = 0
+            var warnedNonShort = false
+            var singleAddedId: Long? = null
+
+            for (uri in uris) {
                 VideoUriHelper.takePersistableReadPermission(context, uri)
                 val meta = VideoUriHelper.extractVideoMeta(context, uri)
                 if (!VideoUriHelper.isShortsCompatible(meta.width, meta.height, meta.durationMs)) {
-                    snackbarHostState.showSnackbar("Warning: Video is horizontal or >3 min.")
+                    warnedNonShort = true
                 }
                 when (val result = repository.enqueueVideo(
                     uri = meta.uri,
@@ -68,140 +115,380 @@ fun DashboardScreen(
                     totalBytes = meta.fileSizeBytes
                 )) {
                     is EnqueueResult.Added -> {
+                        addedCount++
                         if (result.autoFilledFromTemplate) {
-                            snackbarHostState.showSnackbar(
-                                "Added with default template — tap video to edit anytime."
-                            )
-                        } else {
-                            onOpenMetadata(result.id)
+                            autoFilledCount++
+                        } else if (uris.size == 1) {
+                            singleAddedId = result.id
                         }
                     }
-                    is EnqueueResult.Duplicate -> snackbarHostState.showSnackbar("Already in queue!")
+                    is EnqueueResult.Duplicate -> duplicateCount++
                 }
+            }
+
+            if (singleAddedId != null) {
+                if (warnedNonShort) {
+                    snackbarHostState.showSnackbar("Heads up: clip is horizontal or over 3 min.")
+                }
+                onOpenMetadata(singleAddedId!!)
+            } else {
+                val summary = buildString {
+                    if (addedCount > 0) append("Added $addedCount video(s)")
+                    if (autoFilledCount > 0) append(" ($autoFilledCount auto-filled from template)")
+                    if (duplicateCount > 0) {
+                        if (isNotEmpty()) append(" • ")
+                        append("$duplicateCount duplicate(s) skipped")
+                    }
+                    if (warnedNonShort) {
+                        if (isNotEmpty()) append(" • ")
+                        append("Some clips are not vertical Shorts")
+                    }
+                }.ifBlank { "No new videos added." }
+                snackbarHostState.showSnackbar(summary)
             }
         }
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("ShortsPilot") },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    titleContentColor = MaterialTheme.colorScheme.onBackground
+                ),
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Column {
+                            Text(
+                                text = "ShortsPilot",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (uiState.settings.aiModeEnabled) "AI Mode" else "Default Mode • No AI",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (uiState.settings.aiModeEnabled) StudioTertiary else StudioEmerald
+                            )
+                        }
+                    }
+                },
                 actions = {
-                    IconButton(
+                    FilledTonalIconButton(
                         onClick = {
                             scope.launch {
+                                val settings = uiState.settings
+                                if (!settings.isYouTubeConnected || settings.authNeedsReauth) {
+                                    snackbarHostState.showSnackbar("Connect your YouTube channel first.")
+                                    onOpenConnect()
+                                    return@launch
+                                }
                                 val hasReady = uiState.videos.any { it.status == VideoStatus.READY }
                                 val hasPending = uiState.videos.any { it.status == VideoStatus.PENDING }
                                 if (!hasReady && hasPending) {
-                                    snackbarHostState.showSnackbar(
-                                        "Enter metadata for pending videos before uploading."
-                                    )
+                                    snackbarHostState.showSnackbar("Enter metadata for pending videos before uploading.")
+                                } else if (!hasReady) {
+                                    snackbarHostState.showSnackbar("No READY videos in queue yet.")
                                 } else {
                                     UploadShortWorker.enqueueUpload(context)
-                                    snackbarHostState.showSnackbar("Upload worker queued")
+                                    snackbarHostState.showSnackbar("Upload worker started for READY queue")
                                 }
                             }
                         },
-                        modifier = Modifier.testTag("upload_ready_button")
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .testTag("upload_ready_button")
                     ) {
-                        Icon(Icons.Default.Send, contentDescription = "Upload Ready Videos")
-                    }
-                    TextButton(
-                        onClick = onOpenHistory,
-                        modifier = Modifier.testTag("history_button")
-                    ) {
-                        Text("History")
-                    }
-                    IconButton(
-                        onClick = onOpenSchedule,
-                        modifier = Modifier.testTag("schedule_button")
-                    ) {
-                        Icon(Icons.Default.DateRange, contentDescription = "Schedule")
-                    }
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("settings_button")
-                    ) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings")
+                        Icon(
+                            imageVector = Icons.Rounded.CloudUpload,
+                            contentDescription = "Upload Ready Videos"
+                        )
                     }
                 }
             )
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = { videoPicker.launch(arrayOf("video/*")) },
-                icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text("Pick Short") },
+                onClick = { multiVideoPicker.launch(arrayOf("video/*")) },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = RoundedCornerShape(16.dp),
+                icon = { Icon(Icons.Rounded.VideoCall, contentDescription = null) },
+                text = { Text("Add Shorts") },
                 modifier = Modifier.testTag("pick_short_fab")
             )
         }
     ) { padding ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .padding(padding),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (uiState.settings.applySameMetadataToAll &&
-                uiState.settings.defaultTemplateTitle.isNotBlank()
-            ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier.fillMaxWidth()
+            // YouTube Connection Hero Pill Card
+            item(key = "channel_banner") {
+                val settings = uiState.settings
+                StudioCard(
+                    onClick = onOpenConnect,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    borderColor = when {
+                        settings.authNeedsReauth -> StudioAmber.copy(alpha = 0.6f)
+                        settings.isYouTubeConnected -> StudioEmerald.copy(alpha = 0.4f)
+                        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_channel_card")
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        ChannelAvatar(
+                            avatarUrl = settings.connectedChannelAvatarUrl,
+                            channelName = settings.connectedChannelName,
+                            size = 46.dp,
+                            borderColor = when {
+                                settings.authNeedsReauth -> StudioAmber
+                                settings.isYouTubeConnected -> StudioEmerald
+                                else -> MaterialTheme.colorScheme.primary
+                            }
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Apply to All active",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                text = settings.connectedChannelName ?: "Connect YouTube Channel",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = uiState.settings.defaultTemplateTitle,
+                                text = when {
+                                    settings.authNeedsReauth -> "Authorization expired — tap to reconnect"
+                                    settings.isYouTubeConnected -> settings.connectedEmail ?: "Ready for scheduled Shorts uploads"
+                                    else -> "Tap to link your Google account & YouTube channel"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                color = if (settings.authNeedsReauth) StudioAmber else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        TextButton(onClick = onOpenSettings) {
-                            Text("Manage")
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Manage YouTube connection",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Studio Overview Metrics Row
+            item(key = "metrics_row") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    StudioMetricTile(
+                        label = "Ready",
+                        value = readyCount.toString(),
+                        accent = StudioTertiary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StudioMetricTile(
+                        label = "Scheduled",
+                        value = scheduledCount.toString(),
+                        accent = StudioEmerald,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StudioMetricTile(
+                        label = "Failed",
+                        value = failedCount.toString(),
+                        accent = if (failedCount > 0) StudioRose else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // Apply Same Metadata to All Active Strip
+            if (uiState.settings.applySameMetadataToAll &&
+                uiState.settings.defaultTemplateTitle.isNotBlank()
+            ) {
+                item(key = "apply_all_banner") {
+                    StudioCard(
+                        containerColor = StudioSecondaryContainer,
+                        borderColor = StudioSecondary.copy(alpha = 0.45f)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesomeMotion,
+                                    contentDescription = null,
+                                    tint = StudioSecondary
+                                )
+                                Column {
+                                    Text(
+                                        text = "Apply to All active",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = StudioOnSecondaryContainer
+                                    )
+                                    Text(
+                                        text = uiState.settings.defaultTemplateTitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = StudioOnSecondaryContainer.copy(alpha = 0.85f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            TextButton(onClick = onOpenSettings) {
+                                Text("Manage", color = StudioSecondary)
+                            }
                         }
                     }
                 }
             }
 
-            if (uiState.videos.isEmpty() && !uiState.isLoading) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
+            // Library & Queue Filter Chips
+            item(key = "filter_chips") {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Queue is empty. Tap + Pick Short to add a video.")
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(uiState.videos, key = { it.id }) { video ->
-                        VideoQueueCard(
-                            video = video,
-                            onClick = { onOpenMetadata(video.id) },
-                            onDelete = { viewModel.removeVideo(video.id) },
-                            onRetry = { viewModel.retryVideo(video.id) }
+                    items(QueueFilter.entries) { filter ->
+                        FilterChip(
+                            selected = selectedFilter == filter,
+                            onClick = { selectedFilter = filter },
+                            label = { Text(filter.label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selectedFilter == filter,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                            ),
+                            modifier = Modifier.testTag("filter_${filter.name.lowercase()}")
                         )
                     }
                 }
             }
+
+            if (filteredVideos.isEmpty() && !uiState.isLoading) {
+                item(key = "empty_state") {
+                    StudioCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VideoLibrary,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(44.dp)
+                            )
+                            Text(
+                                text = if (selectedFilter == QueueFilter.ALL) {
+                                    "Your Shorts queue is empty"
+                                } else {
+                                    "No videos in ${selectedFilter.label}"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Tap + Add Shorts to select one or multiple vertical videos.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(filteredVideos, key = { it.id }) { video ->
+                    VideoQueueCard(
+                        video = video,
+                        onClick = { onOpenMetadata(video.id) },
+                        onDelete = { viewModel.removeVideo(video.id) },
+                        onRetry = {
+                            viewModel.retryVideo(video.id)
+                            scope.launch {
+                                UploadShortWorker.enqueueUpload(context, video.id)
+                                snackbarHostState.showSnackbar("Re-queued for upload")
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioMetricTile(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = accent
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -214,108 +501,187 @@ private fun VideoQueueCard(
     onRetry: () -> Unit
 ) {
     val istFormatter = remember {
-        DateTimeFormatter.ofPattern("dd MMM, hh:mm a 'IST'").withZone(ZoneId.of("Asia/Kolkata"))
+        DateTimeFormatter.ofPattern("dd MMM • hh:mm a 'IST'").withZone(ZoneId.of("Asia/Kolkata"))
     }
 
-    Card(
+    StudioCard(
+        onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("video_card_${video.id}")
-            .clickable(onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            // 9:16 Vertical Short Preview Tile
+            Box(
+                modifier = Modifier
+                    .width(52.dp)
+                    .height(74.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!video.thumbnailUri.isNullOrBlank()) {
+                    AsyncImage(
+                        model = Uri.parse(video.thumbnailUri),
+                        contentDescription = "Custom thumbnail",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.SmartDisplay,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    VideoStatusBadge(status = video.status)
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("delete_button_${video.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Remove video",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
                 Text(
                     text = video.title?.takeIf { it.isNotBlank() } ?: video.displayName,
                     style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(4.dp))
-                val thumbLabel = if (!video.thumbnailUri.isNullOrBlank()) " • Custom thumb" else ""
-                val editLabel = if (video.hasCustomMetadata) " • Edited" else ""
+
+                val metaLine = buildString {
+                    append("${video.durationMs / 1000}s")
+                    if (video.width > 0 && video.height > 0) append(" • ${video.width}×${video.height}")
+                    if (video.hasCustomMetadata) append(" • Edited")
+                    if (!video.thumbnailUri.isNullOrBlank()) append(" • Thumb")
+                }
                 Text(
-                    text = "Status: ${video.status} • ${video.durationMs / 1000}s (${video.width}x${video.height})$editLabel$thumbLabel",
-                    style = MaterialTheme.typography.bodySmall
+                    text = metaLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 if (video.status == VideoStatus.PENDING && video.title.isNullOrBlank()) {
-                    Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "Metadata missing — tap to enter title & description",
+                        text = "Tap to add title, description & hashtags",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary
+                        color = StudioAmber
                     )
                 }
 
                 if (video.status == VideoStatus.UPLOADING) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(2.dp))
                     if (video.totalBytes > 0L) {
                         val fraction = (video.uploadedBytes.toFloat() / video.totalBytes.toFloat())
                             .coerceIn(0f, 1f)
                         val percent = (fraction * 100).toInt()
                         LinearProgressIndicator(
                             progress = { fraction },
+                            color = StudioIndigo,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp))
                                 .testTag("upload_progress_${video.id}")
                         )
-                        Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Uploading $percent% (${formatMegabytes(video.uploadedBytes)} / ${formatMegabytes(video.totalBytes)})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            text = "Uploading $percent% • ${formatMegabytes(video.uploadedBytes)} / ${formatMegabytes(video.totalBytes)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = StudioIndigo
                         )
                     } else {
                         LinearProgressIndicator(
+                            color = StudioIndigo,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp))
                                 .testTag("upload_progress_${video.id}")
                         )
-                        Spacer(Modifier.height(4.dp))
                         Text(
                             text = "Uploading…",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = StudioIndigo
                         )
                     }
                 }
 
                 video.scheduledPublishAt?.let { millis ->
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "Slot: ${istFormatter.format(Instant.ofEpochMilli(millis))}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                video.errorMessage?.let { err ->
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = err,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        maxLines = 2
-                    )
-                }
-                if (video.status == VideoStatus.FAILED) {
-                    TextButton(
-                        onClick = onRetry,
-                        contentPadding = PaddingValues(0.dp),
-                        modifier = Modifier.testTag("retry_button_${video.id}")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("Retry")
+                        Icon(
+                            imageVector = Icons.Rounded.Schedule,
+                            contentDescription = null,
+                            tint = StudioSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = istFormatter.format(Instant.ofEpochMilli(millis)),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = StudioSecondary
+                        )
                     }
                 }
-            }
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier.testTag("delete_button_${video.id}")
-            ) {
-                Icon(Icons.Default.Delete, contentDescription = "Delete")
+
+                video.errorMessage?.let { err ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = StudioRoseContainer
+                    ) {
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                if (video.status == VideoStatus.FAILED) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = onRetry,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("retry_button_${video.id}")
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry Upload")
+                        }
+                    }
+                }
             }
         }
     }

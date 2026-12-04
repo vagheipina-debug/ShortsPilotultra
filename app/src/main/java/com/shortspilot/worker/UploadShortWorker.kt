@@ -61,10 +61,11 @@ class UploadShortWorker(
         DebugLogger.log("UploadWorker", "Starting upload for video #${video.id} ($titleText)")
         setForeground(createForegroundInfo("Preparing $titleText", 0))
 
-        return when (val tokenResult = YouTubeAuthHelper.getAccessTokenSafe(applicationContext)) {
+        return when (val tokenResult = YouTubeAuthHelper.getAccessTokenSilent(applicationContext)) {
             is YouTubeAuthHelper.TokenResult.NeedsReauth -> {
                 DebugLogger.log("UploadWorker", "YouTube re-auth needed for video #${video.id}")
-                repo.updateStatus(video.id, VideoStatus.FAILED, "YouTube authorization expired. Reconnect in Settings.")
+                repo.setAuthNeedsReauth(true)
+                repo.updateStatus(video.id, VideoStatus.FAILED, "YouTube authorization expired. Reconnect your YouTube channel.")
                 showReauthNotification()
                 Result.failure()
             }
@@ -74,6 +75,7 @@ class UploadShortWorker(
                 Result.retry()
             }
             is YouTubeAuthHelper.TokenResult.Success -> {
+                repo.setAuthNeedsReauth(false)
                 repo.updateStatus(video.id, VideoStatus.UPLOADING)
                 val uploader = YouTubeResumableUploader(applicationContext, videoDao)
                 when (val result = uploader.upload(video, tokenResult.token) { uploaded, total ->
@@ -117,6 +119,14 @@ class UploadShortWorker(
                         )
                         DebugLogger.log("UploadWorker", "Video #${video.id} scheduled on YouTube (${result.youtubeVideoId})")
                         Result.success()
+                    }
+                    is UploadResult.AuthExpired -> {
+                        DebugLogger.log("UploadWorker", "Access token rejected (401); clearing cache & notifying user")
+                        YouTubeAuthHelper.clearCachedToken(applicationContext, tokenResult.token)
+                        repo.setAuthNeedsReauth(true)
+                        repo.updateStatus(video.id, VideoStatus.FAILED, result.message)
+                        showReauthNotification()
+                        Result.failure()
                     }
                     is UploadResult.QuotaExceeded -> {
                         DebugLogger.log("UploadWorker", "Quota exceeded: ${result.message}")
@@ -183,7 +193,7 @@ class UploadShortWorker(
 
         val intent = applicationContext.packageManager
             .getLaunchIntentForPackage(applicationContext.packageName)
-            ?.apply { putExtra("open_settings", true) }
+            ?.apply { putExtra("open_connect", true) }
 
         val pendingIntent = PendingIntent.getActivity(
             applicationContext,
@@ -194,7 +204,7 @@ class UploadShortWorker(
 
         val notification = NotificationCompat.Builder(applicationContext, channelId)
             .setContentTitle("YouTube Re-authentication Needed")
-            .setContentText("Tap to open ShortsPilot and reconnect your YouTube account.")
+            .setContentText("Tap to reconnect your YouTube channel in ShortsPilot.")
             .setSmallIcon(android.R.drawable.stat_notify_error)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)

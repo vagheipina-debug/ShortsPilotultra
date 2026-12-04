@@ -8,7 +8,6 @@ import androidx.lifecycle.viewModelScope
 import com.shortspilot.data.preferences.UserSettings
 import com.shortspilot.data.repository.ShortsRepository
 import com.shortspilot.util.DebugLogger
-import com.shortspilot.util.YouTubeAuthHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -40,9 +39,6 @@ class SettingsViewModel(
         )
 
     val logs: StateFlow<List<String>> = DebugLogger.logs
-
-    private val _isFetchingChannel = MutableStateFlow(false)
-    val isFetchingChannel: StateFlow<Boolean> = _isFetchingChannel.asStateFlow()
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -191,42 +187,7 @@ class SettingsViewModel(
     fun setAutoSchedule(enabled: Boolean) = viewModelScope.launch { repository.setAutoScheduleEnabled(enabled) }
     fun setDailyLimit(limit: Int) = viewModelScope.launch {
         repository.setDailyUploadLimit(limit)
-        _statusMessage.value = "Daily limit updated"
-    }
-
-    fun onGoogleSignInAccount(email: String?, fallbackDisplayName: String?) {
-        viewModelScope.launch {
-            repository.setConnectedAccount(email, fallbackDisplayName)
-            _isFetchingChannel.value = true
-            when (val tokenRes = YouTubeAuthHelper.getAccessTokenSafe(getApplication())) {
-                is YouTubeAuthHelper.TokenResult.Success -> {
-                    val channelRes = YouTubeAuthHelper.fetchChannelTitle(tokenRes.token)
-                    if (channelRes.isSuccess) {
-                        val channelTitle = channelRes.getOrThrow()
-                        repository.setConnectedAccount(email, channelTitle)
-                        _statusMessage.value = "Connected YouTube channel: $channelTitle"
-                    } else {
-                        val msg = channelRes.exceptionOrNull()?.message ?: "Could not fetch channel title"
-                        _statusMessage.value = "Signed in, but $msg"
-                    }
-                }
-                is YouTubeAuthHelper.TokenResult.NeedsReauth -> {
-                    _statusMessage.value = "Signed in, but YouTube permissions need consent."
-                }
-                is YouTubeAuthHelper.TokenResult.Error -> {
-                    _statusMessage.value = "Signed in, token lookup error: ${tokenRes.message}"
-                }
-            }
-            _isFetchingChannel.value = false
-        }
-    }
-
-    fun clearConnectedAccount() {
-        viewModelScope.launch {
-            repository.setConnectedAccount(null, null)
-            DebugLogger.log("YouTubeAuth", "Signed out from YouTube account")
-            _statusMessage.value = "Signed out"
-        }
+        _statusMessage.value = "Daily limit updated to $limit/day"
     }
 
     fun clearLogs() {

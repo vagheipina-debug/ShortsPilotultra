@@ -21,11 +21,17 @@ data class UserSettings(
     val defaultLanguage: String = "English",
     val connectedEmail: String? = null,
     val connectedChannelName: String? = null,
+    val connectedChannelAvatarUrl: String? = null,
+    val connectedChannelId: String? = null,
+    val authNeedsReauth: Boolean = false,
     val wifiOnlyUpload: Boolean = true,
     val autoScheduleEnabled: Boolean = true,
     val dailyUploadLimit: Int = 3,
     val defaultPrivacyStatus: String = "private"
-)
+) {
+    val isYouTubeConnected: Boolean
+        get() = !connectedChannelName.isNullOrBlank() || !connectedEmail.isNullOrBlank()
+}
 
 class AppPreferences(private val context: Context) {
 
@@ -41,6 +47,9 @@ class AppPreferences(private val context: Context) {
         val DEFAULT_LANGUAGE = stringPreferencesKey("default_language")
         val CONNECTED_EMAIL = stringPreferencesKey("connected_email")
         val CONNECTED_CHANNEL_NAME = stringPreferencesKey("connected_channel_name")
+        val CONNECTED_CHANNEL_AVATAR_URL = stringPreferencesKey("connected_channel_avatar_url")
+        val CONNECTED_CHANNEL_ID = stringPreferencesKey("connected_channel_id")
+        val AUTH_NEEDS_REAUTH = booleanPreferencesKey("auth_needs_reauth")
         val WIFI_ONLY_UPLOAD = booleanPreferencesKey("wifi_only_upload")
         val AUTO_SCHEDULE_ENABLED = booleanPreferencesKey("auto_schedule_enabled")
         val DAILY_UPLOAD_LIMIT = intPreferencesKey("daily_upload_limit")
@@ -60,6 +69,9 @@ class AppPreferences(private val context: Context) {
             defaultLanguage = prefs[Keys.DEFAULT_LANGUAGE] ?: "English",
             connectedEmail = prefs[Keys.CONNECTED_EMAIL],
             connectedChannelName = prefs[Keys.CONNECTED_CHANNEL_NAME],
+            connectedChannelAvatarUrl = prefs[Keys.CONNECTED_CHANNEL_AVATAR_URL],
+            connectedChannelId = prefs[Keys.CONNECTED_CHANNEL_ID],
+            authNeedsReauth = prefs[Keys.AUTH_NEEDS_REAUTH] ?: false,
             wifiOnlyUpload = prefs[Keys.WIFI_ONLY_UPLOAD] ?: true,
             autoScheduleEnabled = prefs[Keys.AUTO_SCHEDULE_ENABLED] ?: true,
             dailyUploadLimit = prefs[Keys.DAILY_UPLOAD_LIMIT] ?: 3,
@@ -101,11 +113,25 @@ class AppPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.DEFAULT_LANGUAGE] = trimmed }
     }
 
-    suspend fun setConnectedAccount(email: String?, channelName: String?) {
+    suspend fun setConnectedAccount(
+        email: String?,
+        channelName: String?,
+        channelAvatarUrl: String? = null,
+        channelId: String? = null,
+        needsReauth: Boolean = false
+    ) {
+        val safeAvatar = channelAvatarUrl?.takeIf { it.startsWith("https://") }
         context.dataStore.edit { prefs ->
-            if (email != null) prefs[Keys.CONNECTED_EMAIL] = email else prefs.remove(Keys.CONNECTED_EMAIL)
-            if (channelName != null) prefs[Keys.CONNECTED_CHANNEL_NAME] = channelName else prefs.remove(Keys.CONNECTED_CHANNEL_NAME)
+            if (!email.isNullOrBlank()) prefs[Keys.CONNECTED_EMAIL] = email else prefs.remove(Keys.CONNECTED_EMAIL)
+            if (!channelName.isNullOrBlank()) prefs[Keys.CONNECTED_CHANNEL_NAME] = channelName else prefs.remove(Keys.CONNECTED_CHANNEL_NAME)
+            if (!safeAvatar.isNullOrBlank()) prefs[Keys.CONNECTED_CHANNEL_AVATAR_URL] = safeAvatar else prefs.remove(Keys.CONNECTED_CHANNEL_AVATAR_URL)
+            if (!channelId.isNullOrBlank()) prefs[Keys.CONNECTED_CHANNEL_ID] = channelId else prefs.remove(Keys.CONNECTED_CHANNEL_ID)
+            prefs[Keys.AUTH_NEEDS_REAUTH] = needsReauth
         }
+    }
+
+    suspend fun setAuthNeedsReauth(needsReauth: Boolean) {
+        context.dataStore.edit { it[Keys.AUTH_NEEDS_REAUTH] = needsReauth }
     }
 
     suspend fun setWifiOnlyUpload(enabled: Boolean) {

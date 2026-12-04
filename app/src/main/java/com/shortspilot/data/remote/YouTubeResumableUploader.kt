@@ -26,6 +26,7 @@ sealed class UploadResult {
     data class Success(val youtubeVideoId: String) : UploadResult()
     data class RetryableError(val message: String) : UploadResult()
     data class QuotaExceeded(val message: String) : UploadResult()
+    data class AuthExpired(val message: String) : UploadResult()
     data class FatalError(val message: String) : UploadResult()
 }
 
@@ -63,12 +64,23 @@ class YouTubeResumableUploader(
             val initResult = initiateSession(video, accessToken, mimeType, totalSize)
             if (initResult.isFailure) {
                 val msg = initResult.exceptionOrNull()?.message ?: "Session init failed"
-                return@withContext if (msg.contains("quotaExceeded", ignoreCase = true)) {
-                    DebugLogger.log("YouTubeUpload", "Init quotaExceeded for video #${video.id}")
-                    UploadResult.QuotaExceeded("YouTube daily API quota exceeded.")
-                } else {
-                    DebugLogger.log("YouTubeUpload", "Init retryable error for video #${video.id}: $msg")
-                    UploadResult.RetryableError(msg)
+                return@withContext when {
+                    msg.contains("(401)") -> {
+                        DebugLogger.log("YouTubeUpload", "Init HTTP 401 auth expired for video #${video.id}")
+                        UploadResult.AuthExpired("YouTube authorization expired (HTTP 401). Reconnect your channel.")
+                    }
+                    msg.contains("quotaExceeded", ignoreCase = true) -> {
+                        DebugLogger.log("YouTubeUpload", "Init quotaExceeded for video #${video.id}")
+                        UploadResult.QuotaExceeded("YouTube daily API quota exceeded.")
+                    }
+                    msg.contains("(403)") -> {
+                        DebugLogger.log("YouTubeUpload", "Init HTTP 403 forbidden for video #${video.id}")
+                        UploadResult.FatalError("YouTube denied upload (HTTP 403). Verify YouTube Data API v3 is enabled and channel permissions are granted.")
+                    }
+                    else -> {
+                        DebugLogger.log("YouTubeUpload", "Init retryable error for video #${video.id}: $msg")
+                        UploadResult.RetryableError(msg)
+                    }
                 }
             }
             sessionUrl = initResult.getOrThrow()
@@ -141,7 +153,7 @@ class YouTubeResumableUploader(
                         }
                         401 -> {
                             DebugLogger.log("YouTubeUpload", "Chunk HTTP 401 auth expired")
-                            return@withContext UploadResult.FatalError("Auth expired (401): $responseBody")
+                            return@withContext UploadResult.AuthExpired("YouTube authorization expired (HTTP 401). Reconnect your channel.")
                         }
                         404, 410 -> {
                             DebugLogger.log("YouTubeUpload", "Session expired HTTP $code; resetting progress")

@@ -1,31 +1,49 @@
 package com.shortspilot.util
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import com.google.android.gms.auth.GoogleAuthUtil
-import com.google.android.gms.auth.UserRecoverableAuthException
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.auth.api.signin.GoogleSignInAccount
-import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
+import com.google.android.gms.tasks.Task
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+data class YouTubeChannelProfile(
+    val email: String?,
+    val channelId: String,
+    val channelTitle: String,
+    val avatarUrl: String?
+)
 
 object YouTubeAuthHelper {
 
     const val SCOPE_YOUTUBE_UPLOAD = "https://www.googleapis.com/auth/youtube.upload"
     const val SCOPE_YOUTUBE_READONLY = "https://www.googleapis.com/auth/youtube.readonly"
-
-    private const val OAUTH_SCOPE_STRING =
-        "oauth2:$SCOPE_YOUTUBE_UPLOAD $SCOPE_YOUTUBE_READONLY"
+    const val SCOPE_USERINFO_EMAIL = "https://www.googleapis.com/auth/userinfo.email"
 
     private const val CHANNELS_ME_URL =
         "https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true"
+    private const val USERINFO_URL =
+        "https://www.googleapis.com/oauth2/v3/userinfo"
+    private const val OAUTH_REVOKE_URL =
+        "https://oauth2.googleapis.com/revoke"
 
     private val gson = Gson()
     private val httpClient: OkHttpClient by lazy {
@@ -35,70 +53,314 @@ object YouTubeAuthHelper {
             .build()
     }
 
+    sealed class AuthFlowResult {
+        data class Authorized(val accessToken: String) : AuthFlowResult()
+        data class NeedsResolution(val pendingIntent: PendingIntent) : AuthFlowResult()
+        data class Error(val message: String, val statusCode: Int? = null) : AuthFlowResult()
+    }
+
     sealed class TokenResult {
         data class Success(val token: String) : TokenResult()
         data object NeedsReauth : TokenResult()
         data class Error(val message: String) : TokenResult()
     }
 
-    fun getSignInIntent(context: Context): Intent {
-        val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .requestEmail()
-            .requestScopes(Scope(SCOPE_YOUTUBE_UPLOAD), Scope(SCOPE_YOUTUBE_READONLY))
+    private fun buildAuthorizationRequest(): AuthorizationRequest {
+        return AuthorizationRequest.builder()
+            .setRequestedScopes(
+                listOf(
+                    Scope(SCOPE_YOUTUBE_UPLOAD),
+                    Scope(SCOPE_YOUTUBE_READONLY),
+                    Scope(SCOPE_USERINFO_EMAIL)
+                )
+            )
             .build()
-        return GoogleSignIn.getClient(context, gso).signInIntent
     }
 
-    fun getLastSignedInAccount(context: Context): GoogleSignInAccount? {
-        return GoogleSignIn.getLastSignedInAccount(context)
+    fun isPlayServicesAvailable(context: Context): Boolean {
+        val status = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context)
+        return status == ConnectionResult.SUCCESS
     }
 
-    suspend fun getAccessTokenSafe(context: Context): TokenResult = withContext(Dispatchers.IO) {
-        val account = getLastSignedInAccount(context)?.account
-            ?: return@withContext TokenResult.NeedsReauth
+    /**
+     * Interactive authorization using Google Identity Services AuthorizationClient.
+     * Returns either an immediate valid accessToken, a PendingIntent to launch via
+     * ActivityResultContracts.StartIntentSenderForResult, or an actionable error.
+     */
+    suspend fun authorizeInteractive(context: Context): AuthFlowResult = withContext(Dispatchers.IO) {
+        if (!isPlayServicesAvailable(context)) {
+            val msg = "Google Play Services is unavailable or outdated on this device. Update Google Play Services and try again."
+            DebugLogger.log("YouTubeAuth", msg)
+            return@withContext AuthFlowResult.Error(msg)
+        }
         try {
-            val token = GoogleAuthUtil.getToken(context, account, OAUTH_SCOPE_STRING)
-            TokenResult.Success(token)
-        } catch (e: UserRecoverableAuthException) {
-            DebugLogger.log("YouTubeAuth", "UserRecoverableAuthException: re-auth required")
-            TokenResult.NeedsReauth
+            val authClient = Identity.getAuthorizationClient(context)
+            val result = authClient.authorize(buildAuthorizationRequest()).awaitTask()
+            if (result.hasResolution()) {
+                val pendingIntent = result.pendingIntent
+                if (pendingIntent != null) {
+                    DebugLogger.log("YouTubeAuth", "Authorization consent UI required")
+                    AuthFlowResult.NeedsResolution(pendingIntent)
+                } else {
+                    AuthFlowResult.Error("Google authorization prompt could not be launched.")
+                }
+            } else {
+                val token = result.accessToken
+                if (!token.isNullOrBlank()) {
+                    DebugLogger.log("YouTubeAuth", "Authorized silently via AuthorizationClient")
+                    AuthFlowResult.Authorized(token)
+                } else {
+                    AuthFlowResult.Error("Google did not return an access token. Check OAuth consent screen and try again.")
+                }
+            }
         } catch (e: Exception) {
-            val msg = e.message ?: "Failed to fetch OAuth token"
-            DebugLogger.log("YouTubeAuth", "Token error: $msg")
+            val statusCode = (e as? ApiException)?.statusCode
+            val friendly = mapAuthException(e)
+            DebugLogger.log("YouTubeAuth", "AuthorizationClient error (code=$statusCode): $friendly")
+            AuthFlowResult.Error(friendly, statusCode)
+        }
+    }
+
+    /**
+     * Parses the activity result returned from StartIntentSenderForResult.
+     */
+    fun parseAuthorizationIntent(context: Context, data: Intent?): Result<String> {
+        if (data == null) {
+            return Result.failure(IllegalStateException("Authorization was canceled before completing."))
+        }
+        return runCatching {
+            val result = Identity.getAuthorizationClient(context)
+                .getAuthorizationResultFromIntent(data)
+            val token = result.accessToken
+            if (token.isNullOrBlank()) {
+                throw IllegalStateException("Google authorization finished without an access token.")
+            }
+            DebugLogger.log("YouTubeAuth", "Consent granted and access token acquired")
+            token
+        }.recoverCatching { err ->
+            val friendly = mapAuthException(err)
+            DebugLogger.log("YouTubeAuth", "Consent result error: $friendly")
+            throw IllegalStateException(friendly, err)
+        }
+    }
+
+    /**
+     * Silent token acquisition for background uploads (UploadShortWorker) and channel refresh.
+     * Never launches UI; returns NeedsReauth if consent or re-authentication is required.
+     */
+    suspend fun getAccessTokenSilent(context: Context): TokenResult = withContext(Dispatchers.IO) {
+        if (!isPlayServicesAvailable(context)) {
+            return@withContext TokenResult.Error("Google Play Services is unavailable.")
+        }
+        try {
+            val result = Identity.getAuthorizationClient(context)
+                .authorize(buildAuthorizationRequest())
+                .awaitTask()
+
+            if (result.hasResolution()) {
+                DebugLogger.log("YouTubeAuth", "Silent token check requires interactive re-authorization")
+                TokenResult.NeedsReauth
+            } else {
+                val token = result.accessToken
+                if (!token.isNullOrBlank()) {
+                    TokenResult.Success(token)
+                } else {
+                    TokenResult.NeedsReauth
+                }
+            }
+        } catch (e: ApiException) {
+            when (e.statusCode) {
+                CommonStatusCodes.SIGN_IN_REQUIRED,
+                CommonStatusCodes.RESOLUTION_REQUIRED,
+                CommonStatusCodes.INVALID_ACCOUNT -> {
+                    DebugLogger.log("YouTubeAuth", "Silent auth requires re-auth (code=${e.statusCode})")
+                    TokenResult.NeedsReauth
+                }
+                else -> {
+                    val msg = mapAuthException(e)
+                    DebugLogger.log("YouTubeAuth", "Silent auth error (code=${e.statusCode}): $msg")
+                    TokenResult.Error(msg)
+                }
+            }
+        } catch (e: Exception) {
+            val msg = e.message ?: "Failed to fetch OAuth access token"
+            DebugLogger.log("YouTubeAuth", "Silent auth exception: $msg")
             TokenResult.Error(msg)
         }
     }
 
-    suspend fun fetchChannelTitle(accessToken: String): Result<String> = withContext(Dispatchers.IO) {
+    /**
+     * Clears a stale/expired OAuth token from Google Play Services cache (e.g., after HTTP 401).
+     */
+    suspend fun clearCachedToken(context: Context, accessToken: String?) = withContext(Dispatchers.IO) {
+        if (accessToken.isNullOrBlank()) return@withContext
         runCatching {
-            val request = Request.Builder()
-                .url(CHANNELS_ME_URL)
-                .get()
-                .header("Authorization", "Bearer $accessToken")
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                val code = response.code
-                val body = response.body?.string().orEmpty()
-                DebugLogger.log("YouTubeChannel", "GET channels?mine=true -> HTTP $code")
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("Channel lookup failed (HTTP $code)")
-                }
-                val root = gson.fromJson(body, JsonObject::class.java)
-                val items = root?.getAsJsonArray("items")
-                val firstItem = items?.firstOrNull()?.asJsonObject
-                val title = firstItem?.getAsJsonObject("snippet")?.get("title")?.asString
-                if (title.isNullOrBlank()) {
-                    throw IllegalStateException("No YouTube channel found for this account")
-                }
-                DebugLogger.log("YouTubeChannel", "Connected channel: $title")
-                title
-            }
+            GoogleAuthUtil.clearToken(context, accessToken)
+            DebugLogger.log("YouTubeAuth", "Cleared stale access token from Play Services cache")
+        }.onFailure { err ->
+            DebugLogger.log("YouTubeAuth", "clearToken warning: ${err.message}")
         }
     }
 
-    fun signOut(context: Context, onComplete: () -> Unit) {
-        val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).build()
-        GoogleSignIn.getClient(context, gso).signOut().addOnCompleteListener { onComplete() }
+    /**
+     * Revokes the active OAuth token with Google and clears it from Play Services cache.
+     */
+    suspend fun disconnectAccount(context: Context): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val tokenResult = getAccessTokenSilent(context)
+            if (tokenResult is TokenResult.Success) {
+                val token = tokenResult.token
+                // Revoke on Google's OAuth endpoint using POST form body (never put token in URL/logs)
+                runCatching {
+                    val body = FormBody.Builder()
+                        .add("token", token)
+                        .build()
+                    val request = Request.Builder()
+                        .url(OAUTH_REVOKE_URL)
+                        .post(body)
+                        .build()
+                    httpClient.newCall(request).execute().use { resp ->
+                        DebugLogger.log("YouTubeAuth", "POST oauth2/revoke -> HTTP ${resp.code}")
+                    }
+                }
+                clearCachedToken(context, token)
+            }
+            DebugLogger.log("YouTubeAuth", "Disconnected YouTube account cleanly")
+        }
+    }
+
+    /**
+     * Fetches the authenticated Google email (userinfo) and YouTube channel profile
+     * (channel ID, title, and HTTPS avatar URL) using the authorized OAuth access token.
+     */
+    suspend fun fetchChannelProfile(accessToken: String): Result<YouTubeChannelProfile> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val email = fetchGoogleEmail(accessToken)
+
+                val request = Request.Builder()
+                    .url(CHANNELS_ME_URL)
+                    .get()
+                    .header("Authorization", "Bearer $accessToken")
+                    .build()
+
+                httpClient.newCall(request).execute().use { response ->
+                    val code = response.code
+                    val body = response.body?.string().orEmpty()
+                    DebugLogger.log("YouTubeChannel", "GET channels?part=snippet&mine=true -> HTTP $code")
+
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException(mapChannelHttpError(code, body))
+                    }
+
+                    parseChannelProfileJson(body, email)
+                }
+            }
+        }
+
+    private fun fetchGoogleEmail(accessToken: String): String? {
+        return runCatching {
+            val request = Request.Builder()
+                .url(USERINFO_URL)
+                .get()
+                .header("Authorization", "Bearer $accessToken")
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val body = response.body?.string().orEmpty()
+                gson.fromJson(body, JsonObject::class.java)?.get("email")?.asString
+            }
+        }.getOrNull()
+    }
+
+    internal fun parseChannelProfileJson(jsonBody: String, email: String?): YouTubeChannelProfile {
+        val root = gson.fromJson(jsonBody, JsonObject::class.java)
+        val items = root?.getAsJsonArray("items")
+        val firstItem = items?.firstOrNull()?.asJsonObject
+            ?: throw IllegalStateException(
+                "No YouTube channel was found for this Google account. Create a YouTube channel in YouTube Studio first, then reconnect."
+            )
+
+        val channelId = firstItem.get("id")?.asString.orEmpty()
+        val snippet = firstItem.getAsJsonObject("snippet")
+        val title = snippet?.get("title")?.asString
+        if (title.isNullOrBlank()) {
+            throw IllegalStateException("Connected Google account returned an empty YouTube channel name.")
+        }
+
+        val thumbnails = snippet.getAsJsonObject("thumbnails")
+        val rawAvatarUrl = thumbnails?.getAsJsonObject("high")?.get("url")?.asString
+            ?: thumbnails?.getAsJsonObject("medium")?.get("url")?.asString
+            ?: thumbnails?.getAsJsonObject("default")?.get("url")?.asString
+        val safeAvatarUrl = rawAvatarUrl?.takeIf { it.startsWith("https://") }
+
+        DebugLogger.log("YouTubeChannel", "Verified channel: $title (id=$channelId, hasAvatar=${safeAvatarUrl != null})")
+        return YouTubeChannelProfile(
+            email = email,
+            channelId = channelId,
+            channelTitle = title,
+            avatarUrl = safeAvatarUrl
+        )
+    }
+
+    internal fun mapChannelHttpError(httpCode: Int, responseBody: String): String {
+        val lower = responseBody.lowercase()
+        return when {
+            httpCode == 401 ->
+                "YouTube authorization expired or was revoked (HTTP 401). Tap Reconnect to authorize again."
+            httpCode == 403 && (lower.contains("accessnotconfigured") || lower.contains("has not been used in project")) ->
+                "YouTube Data API v3 is not enabled in your Google Cloud project (HTTP 403). Enable YouTube Data API v3 in Google Cloud Console and retry."
+            httpCode == 403 && lower.contains("quotaexceeded") ->
+                "YouTube Data API daily quota has been exceeded (HTTP 403). Try again after midnight Pacific Time."
+            httpCode == 403 && lower.contains("insufficient") ->
+                "Missing YouTube permissions (HTTP 403). Disconnect and reconnect while allowing YouTube channel & upload access."
+            httpCode == 403 ->
+                "YouTube API denied access (HTTP 403). Verify YouTube Data API v3 is enabled and your Google account is listed as a Test User in OAuth Consent Screen."
+            httpCode in 500..599 ->
+                "YouTube servers returned a temporary error (HTTP $httpCode). Please try again shortly."
+            else ->
+                "Failed to load YouTube channel details (HTTP $httpCode)."
+        }
+    }
+
+    internal fun mapAuthStatusCode(statusCode: Int, rawMessage: String? = null): String {
+        return when (statusCode) {
+            CommonStatusCodes.DEVELOPER_ERROR -> // 10
+                "Google OAuth configuration mismatch (Error 10: DEVELOPER_ERROR). Create an Android OAuth 2.0 Client ID in Google Cloud Console matching package com.shortspilot and this app's signing SHA-1 fingerprint."
+            CommonStatusCodes.CANCELED, 12501 ->
+                "Sign-in was canceled before granting YouTube access."
+            CommonStatusCodes.NETWORK_ERROR -> // 7
+                "Network error while contacting Google Play Services. Check your internet connection and try again."
+            CommonStatusCodes.SIGN_IN_REQUIRED -> // 4
+                "Google sign-in is required. Tap Connect Google & YouTube to continue."
+            CommonStatusCodes.INTERNAL_ERROR -> // 8
+                "Temporary Google Play Services internal error (Error 8). Wait a moment and retry."
+            12500 ->
+                "Google Sign-In failed (Error 12500). Verify your OAuth Consent Screen is configured in Google Cloud Console and your Google email is added under Test Users."
+            12502 ->
+                "A sign-in request is already in progress. Please wait and try again."
+            else ->
+                "Google authorization failed (Error $statusCode)${rawMessage?.let { ": $it" }.orEmpty()}."
+        }
+    }
+
+    fun mapAuthException(throwable: Throwable): String {
+        return when (throwable) {
+            is ApiException -> mapAuthStatusCode(throwable.statusCode, throwable.localizedMessage)
+            is IOException -> "Network error while communicating with Google. Check your internet connection."
+            else -> throwable.message ?: "Google authorization failed unexpectedly."
+        }
+    }
+
+    private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { cont ->
+        addOnSuccessListener { result ->
+            if (cont.isActive) cont.resume(result)
+        }
+        addOnFailureListener { exception ->
+            if (cont.isActive) cont.resumeWithException(exception)
+        }
+        addOnCanceledListener {
+            if (cont.isActive) cont.cancel()
+        }
     }
 }
