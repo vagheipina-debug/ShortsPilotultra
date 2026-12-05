@@ -1,9 +1,11 @@
 package com.shortspilot
 
 import com.shortspilot.data.remote.YouTubeResumableUploader
+import com.shortspilot.util.VideoTrimmer
 import com.shortspilot.util.VideoUriHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -68,6 +70,15 @@ class ShortsUploadMetadataTest {
     }
 
     @Test
+    fun parseRangeNextOffset_parsesServerByteRangeAccurately() {
+        assertEquals(8_388_608L, YouTubeResumableUploader.parseRangeNextOffset("bytes=0-8388607"))
+        assertEquals(1L, YouTubeResumableUploader.parseRangeNextOffset("bytes=0-0"))
+        assertNull(YouTubeResumableUploader.parseRangeNextOffset(null))
+        assertNull(YouTubeResumableUploader.parseRangeNextOffset(""))
+        assertNull(YouTubeResumableUploader.parseRangeNextOffset("invalid"))
+    }
+
+    @Test
     fun isShortsCompatible_acceptsVerticalAndSquareWithinThreeMinutes() {
         assertTrue(VideoUriHelper.isShortsCompatible(width = 1080, height = 1920, durationMs = 30_000L))
         assertTrue(VideoUriHelper.isShortsCompatible(width = 1080, height = 1920, durationMs = 180_000L))
@@ -80,5 +91,19 @@ class ShortsUploadMetadataTest {
         assertFalse(VideoUriHelper.isShortsCompatible(width = 1080, height = 1920, durationMs = 181_000L))
         assertFalse(VideoUriHelper.isShortsCompatible(width = 0, height = 1920, durationMs = 30_000L))
         assertFalse(VideoUriHelper.isShortsCompatible(width = 1080, height = 0, durationMs = 30_000L))
+    }
+
+    @Test
+    fun formatDuration_formatsSecondsMinutesAndHoursCleanly() {
+        assertEquals("0:45", VideoUriHelper.formatDuration(45_000L))
+        assertEquals("2:05", VideoUriHelper.formatDuration(125_000L))
+        assertEquals("1:05:03", VideoUriHelper.formatDuration(3_903_000L))
+    }
+
+    @Test
+    fun clampTrimRangeMs_enforcesMinimumAndShortsMaximumWindow() {
+        assertEquals(10_000L to 190_000L, VideoTrimmer.clampTrimRangeMs(10_000L, 400_000L, 500_000L))
+        assertEquals(0L to 1_000L, VideoTrimmer.clampTrimRangeMs(-500L, 200L, 30_000L))
+        assertEquals(5_000L to 59_000L, VideoTrimmer.clampTrimRangeMs(5_000L, 59_000L, 120_000L))
     }
 }

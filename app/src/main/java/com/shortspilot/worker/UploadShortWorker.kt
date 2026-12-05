@@ -92,9 +92,13 @@ class UploadShortWorker(
                     repo.setAuthNeedsReauth(false)
                     repo.updateStatus(video.id, VideoStatus.UPLOADING, null)
                     val uploader = YouTubeResumableUploader(applicationContext, videoDao)
+                    var lastNotifiedPct = -10
                     when (val result = uploader.upload(video, tokenResult.token) { uploaded, total ->
                         val pct = ((uploaded * 100) / total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
-                        setForegroundSafe("Uploading $titleText ($pct%)", pct)
+                        if (pct == 100 || pct - lastNotifiedPct >= 3) {
+                            lastNotifiedPct = pct
+                            setForegroundSafe("Uploading $titleText ($pct%)", pct)
+                        }
                     }) {
                         is UploadResult.Success -> {
                             var thumbNote: String? = null
@@ -177,6 +181,9 @@ class UploadShortWorker(
                     }
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            DebugLogger.log("UploadWorker", "Upload worker cancelled/replaced for video #${video.id}")
+            throw e
         } catch (e: Exception) {
             val msg = "Upload failed unexpectedly: ${e.message ?: e::class.java.simpleName}"
             DebugLogger.log("UploadWorker", "Unhandled exception on video #${video.id}: $msg")

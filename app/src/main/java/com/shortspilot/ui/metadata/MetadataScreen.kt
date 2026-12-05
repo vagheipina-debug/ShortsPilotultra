@@ -27,6 +27,7 @@ import coil.compose.AsyncImage
 import com.shortspilot.ui.components.StudioCard
 import com.shortspilot.ui.components.StudioSectionHeader
 import com.shortspilot.ui.components.StudioStatusPill
+import com.shortspilot.ui.components.VideoPreviewAndTrimCard
 import com.shortspilot.ui.theme.*
 import com.shortspilot.util.VideoUriHelper
 import java.time.Instant
@@ -124,7 +125,7 @@ fun MetadataScreen(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "${video.durationMs / 1000}s • ${video.width}×${video.height}",
+                                text = "${VideoUriHelper.formatDuration(video.durationMs)} • ${video.width}×${video.height}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -136,6 +137,16 @@ fun MetadataScreen(
                         )
                     }
                 }
+
+                // Hardware-accelerated Media3 Video + Sound Preview & Inline Lossless Shorts Trimmer
+                VideoPreviewAndTrimCard(
+                    videoUri = video.uri,
+                    durationMs = video.durationMs,
+                    width = video.width,
+                    height = video.height,
+                    isTrimming = state.isTrimming,
+                    onApplyTrim = { startMs, endMs -> viewModel.trimVideo(startMs, endMs) }
+                )
             }
 
             // Optional AI Generator Card (strictly shown only when AI Mode is enabled)

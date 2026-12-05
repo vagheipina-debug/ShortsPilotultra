@@ -231,6 +231,26 @@ class ShortsRepository(
         videoDao.updateStatus(videoId, status, errorMessage)
     }
 
+    suspend fun replaceTrimmedVideo(
+        videoId: Long,
+        newUri: String,
+        newDurationMs: Long,
+        newTotalBytes: Long
+    ): QueuedVideoEntity? {
+        val video = videoDao.getById(videoId) ?: return null
+        val updated = video.copy(
+            uri = newUri,
+            durationMs = newDurationMs,
+            totalBytes = newTotalBytes,
+            uploadSessionUrl = null,
+            uploadedBytes = 0L,
+            errorMessage = null,
+            updatedAt = System.currentTimeMillis()
+        )
+        videoDao.update(updated)
+        return updated
+    }
+
     suspend fun deleteVideo(videoId: Long) = videoDao.deleteById(videoId)
 
     suspend fun toggleSlot(slotId: Int, enabled: Boolean) = slotDao.setEnabled(slotId, enabled)

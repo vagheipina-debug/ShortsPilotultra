@@ -36,10 +36,14 @@ import com.shortspilot.data.local.entity.QueuedVideoEntity
 import com.shortspilot.data.repository.EnqueueResult
 import com.shortspilot.data.repository.ShortsRepository
 import com.shortspilot.domain.model.VideoStatus
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
 import com.shortspilot.ui.components.ChannelAvatar
 import com.shortspilot.ui.components.StudioCard
 import com.shortspilot.ui.components.VideoStatusBadge
 import com.shortspilot.ui.theme.*
+import com.shortspilot.util.VideoTrimmer
 import com.shortspilot.util.VideoUriHelper
 import com.shortspilot.worker.UploadShortWorker
 import kotlinx.coroutines.launch
@@ -47,6 +51,9 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val queueIstFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("dd MMM • hh:mm a 'IST'").withZone(ZoneId.of("Asia/Kolkata"))
 
 private enum class QueueFilter(val label: String) {
     ALL("All"),
@@ -71,6 +78,7 @@ fun DashboardScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedFilter by remember { mutableStateOf(QueueFilter.ALL) }
+    var isImportingVideos by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -132,37 +140,42 @@ fun DashboardScreen(
     ) { uris: List<Uri> ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
+            isImportingVideos = true
             var addedCount = 0
             var duplicateCount = 0
             var autoFilledCount = 0
             var warnedNonShort = false
             var singleAddedId: Long? = null
 
-            for (uri in uris) {
-                VideoUriHelper.takePersistableReadPermission(context, uri)
-                val meta = VideoUriHelper.extractVideoMeta(context, uri)
-                if (!VideoUriHelper.isShortsCompatible(meta.width, meta.height, meta.durationMs)) {
-                    warnedNonShort = true
-                }
-                when (val result = repository.enqueueVideo(
-                    uri = meta.uri,
-                    contentHash = meta.contentHash,
-                    displayName = meta.displayName,
-                    durationMs = meta.durationMs,
-                    width = meta.width,
-                    height = meta.height,
-                    totalBytes = meta.fileSizeBytes
-                )) {
-                    is EnqueueResult.Added -> {
-                        addedCount++
-                        if (result.autoFilledFromTemplate) {
-                            autoFilledCount++
-                        } else if (uris.size == 1) {
-                            singleAddedId = result.id
-                        }
+            try {
+                for (uri in uris) {
+                    VideoUriHelper.takePersistableReadPermission(context, uri)
+                    val meta = VideoUriHelper.extractVideoMeta(context, uri)
+                    if (!VideoUriHelper.isShortsCompatible(meta.width, meta.height, meta.durationMs)) {
+                        warnedNonShort = true
                     }
-                    is EnqueueResult.Duplicate -> duplicateCount++
+                    when (val result = repository.enqueueVideo(
+                        uri = meta.uri,
+                        contentHash = meta.contentHash,
+                        displayName = meta.displayName,
+                        durationMs = meta.durationMs,
+                        width = meta.width,
+                        height = meta.height,
+                        totalBytes = meta.fileSizeBytes
+                    )) {
+                        is EnqueueResult.Added -> {
+                            addedCount++
+                            if (result.autoFilledFromTemplate) {
+                                autoFilledCount++
+                            } else if (uris.size == 1) {
+                                singleAddedId = result.id
+                            }
+                        }
+                        is EnqueueResult.Duplicate -> duplicateCount++
+                    }
                 }
+            } finally {
+                isImportingVideos = false
             }
 
             if (autoFilledCount > 0 && uiState.settings.isYouTubeConnected && !uiState.settings.authNeedsReauth) {
@@ -171,7 +184,7 @@ fun DashboardScreen(
 
             if (singleAddedId != null) {
                 if (warnedNonShort) {
-                    snackbarHostState.showSnackbar("Heads up: clip is horizontal or over 3 min.")
+                    snackbarHostState.showSnackbar("Heads up: clip is horizontal or over 3 min (you can trim it on the next screen).")
                 }
                 onOpenMetadata(singleAddedId!!)
             } else {
@@ -184,7 +197,7 @@ fun DashboardScreen(
                     }
                     if (warnedNonShort) {
                         if (isNotEmpty()) append(" • ")
-                        append("Some clips are not vertical Shorts")
+                        append("Some clips need trimming for Shorts")
                     }
                 }.ifBlank { "No new videos added." }
                 snackbarHostState.showSnackbar(summary)
@@ -282,6 +295,24 @@ fun DashboardScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (isImportingVideos) {
+                item(key = "importing_banner") {
+                    StudioCard(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = "Reading selected video(s)…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
             // YouTube Connection Hero Pill Card
             item(key = "channel_banner") {
                 val settings = uiState.settings
@@ -521,7 +552,10 @@ fun DashboardScreen(
                     VideoQueueCard(
                         video = video,
                         onClick = { onOpenMetadata(video.id) },
-                        onDelete = { viewModel.removeVideo(video.id) },
+                        onDelete = {
+                            VideoTrimmer.deleteIfOwnedTrimmedFile(context, video.uri)
+                            viewModel.removeVideo(video.id)
+                        },
                         onUploadNow = { triggerUpload(videoId = video.id) },
                         onRetry = {
                             viewModel.retryVideo(video.id)
@@ -584,8 +618,17 @@ private fun VideoQueueCard(
     onUploadNow: () -> Unit,
     onRetry: () -> Unit
 ) {
-    val istFormatter = remember {
-        DateTimeFormatter.ofPattern("dd MMM • hh:mm a 'IST'").withZone(ZoneId.of("Asia/Kolkata"))
+    val context = LocalContext.current
+    val previewFrame by produceState<Bitmap?>(
+        initialValue = null,
+        key1 = video.uri,
+        key2 = video.thumbnailUri
+    ) {
+        value = if (video.thumbnailUri.isNullOrBlank()) {
+            VideoUriHelper.loadCachedThumbnail(context, video.uri)
+        } else {
+            null
+        }
     }
 
     StudioCard(
@@ -611,6 +654,13 @@ private fun VideoQueueCard(
                     AsyncImage(
                         model = Uri.parse(video.thumbnailUri),
                         contentDescription = "Custom thumbnail",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (previewFrame != null) {
+                    Image(
+                        bitmap = previewFrame!!.asImageBitmap(),
+                        contentDescription = "Video frame preview",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -657,7 +707,7 @@ private fun VideoQueueCard(
                 )
 
                 val metaLine = buildString {
-                    append("${video.durationMs / 1000}s")
+                    append(VideoUriHelper.formatDuration(video.durationMs))
                     if (video.width > 0 && video.height > 0) append(" • ${video.width}×${video.height}")
                     if (video.hasCustomMetadata) append(" • Edited")
                     if (!video.thumbnailUri.isNullOrBlank()) append(" • Thumb")
@@ -672,7 +722,7 @@ private fun VideoQueueCard(
                 if (!isVerticalShort && video.width > 0 && video.height > 0) {
                     val reason = when {
                         video.width > video.height -> "Horizontal (${video.width}×${video.height}) — YouTube classifies landscape videos as regular Videos, not Shorts."
-                        else -> "Over 3 min (${video.durationMs / 1000}s) — YouTube classifies clips over 3 min as regular Videos."
+                        else -> "Over 3 min (${VideoUriHelper.formatDuration(video.durationMs)}) — Tap card to trim under 60s for Shorts."
                     }
                     Text(
                         text = reason,
@@ -740,7 +790,7 @@ private fun VideoQueueCard(
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = istFormatter.format(Instant.ofEpochMilli(millis)),
+                            text = queueIstFormatter.format(Instant.ofEpochMilli(millis)),
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                             color = StudioSecondary
                         )

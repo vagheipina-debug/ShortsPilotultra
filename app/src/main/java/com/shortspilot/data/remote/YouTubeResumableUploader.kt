@@ -6,11 +6,14 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.google.gson.Gson
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.shortspilot.data.local.dao.QueuedVideoDao
 import com.shortspilot.data.local.entity.QueuedVideoEntity
 import com.shortspilot.util.DebugLogger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -31,6 +34,14 @@ sealed class UploadResult {
     data class FatalError(val message: String) : UploadResult()
 }
 
+private sealed class ResumeProbeResult {
+    data class ResumeAt(val nextOffset: Long) : ResumeProbeResult()
+    data class AlreadyCompleted(val youtubeVideoId: String) : ResumeProbeResult()
+    data object SessionExpired : ResumeProbeResult()
+    data object AuthExpired : ResumeProbeResult()
+    data class Retryable(val message: String) : ResumeProbeResult()
+}
+
 class YouTubeResumableUploader(
     private val context: Context,
     private val videoDao: QueuedVideoDao
@@ -38,11 +49,13 @@ class YouTubeResumableUploader(
     private val gson = Gson()
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(120, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(180, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
         .build()
 
-    private val chunkSizeBytes = 2 * 1024 * 1024
+    // 8 MB chunks (strict multiple of 256 KB as required by YouTube Resumable Upload API)
+    // Reduces HTTP round-trips, DB writes, and notification churn while keeping memory modest.
+    private val chunkSizeBytes = 8 * 1024 * 1024
     private val maxThumbnailBytes = 2 * 1024 * 1024
 
     suspend fun upload(
@@ -51,60 +64,7 @@ class YouTubeResumableUploader(
         onProgress: suspend (uploadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): UploadResult = withContext(Dispatchers.IO) {
         val uri = Uri.parse(video.uri)
-        val totalSize = try {
-            queryFileSize(uri)
-        } catch (e: SecurityException) {
-            DebugLogger.log("YouTubeUpload", "Video #${video.id}: lost file read permission")
-            return@withContext UploadResult.FatalError("Permission to read this video file was lost. Remove and re-pick the video.")
-        } catch (e: Exception) {
-            DebugLogger.log("YouTubeUpload", "Video #${video.id}: file query error: ${e.message}")
-            return@withContext UploadResult.FatalError("Cannot access video file: ${e.message ?: "unknown error"}")
-        }
-
-        if (totalSize <= 0L) {
-            DebugLogger.log("YouTubeUpload", "Video #${video.id}: cannot read file size")
-            return@withContext UploadResult.FatalError("Cannot read video file size. Re-pick the video and try again.")
-        }
-        val mimeType = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: "video/mp4"
-
-        var sessionUrl = video.uploadSessionUrl
-        var offset = video.uploadedBytes
-
-        if (sessionUrl.isNullOrBlank()) {
-            val initResult = initiateSession(video, accessToken, mimeType, totalSize)
-            if (initResult.isFailure) {
-                val msg = initResult.exceptionOrNull()?.message ?: "Session init failed"
-                return@withContext when {
-                    msg.contains("(401)") -> {
-                        DebugLogger.log("YouTubeUpload", "Init HTTP 401 auth expired for video #${video.id}")
-                        UploadResult.AuthExpired("YouTube authorization expired (HTTP 401). Reconnect your channel.")
-                    }
-                    msg.contains("quotaExceeded", ignoreCase = true) -> {
-                        DebugLogger.log("YouTubeUpload", "Init quotaExceeded for video #${video.id}")
-                        UploadResult.QuotaExceeded("YouTube daily API quota exceeded. Try again tomorrow.")
-                    }
-                    msg.contains("(403)") -> {
-                        DebugLogger.log("YouTubeUpload", "Init HTTP 403 forbidden for video #${video.id}: $msg")
-                        UploadResult.FatalError("YouTube denied upload (HTTP 403): ${extractYouTubeErrorSummary(msg)}")
-                    }
-                    msg.contains("(400)") -> {
-                        DebugLogger.log("YouTubeUpload", "Init HTTP 400 bad request for video #${video.id}: $msg")
-                        UploadResult.FatalError("YouTube rejected video settings (HTTP 400): ${extractYouTubeErrorSummary(msg)}")
-                    }
-                    else -> {
-                        DebugLogger.log("YouTubeUpload", "Init retryable error for video #${video.id}: $msg")
-                        UploadResult.RetryableError(msg)
-                    }
-                }
-            }
-            sessionUrl = initResult.getOrThrow()
-            offset = 0L
-            videoDao.updateUploadProgress(video.id, sessionUrl, 0L, totalSize)
-        } else if (video.totalBytes != totalSize) {
-            videoDao.updateUploadProgress(video.id, sessionUrl, offset, totalSize)
-        }
-
-        onProgress(offset, totalSize)
+        val mimeType = resolveVideoMimeType(uri)
 
         val pfd = try {
             context.contentResolver.openFileDescriptor(uri, "r")
@@ -119,15 +79,108 @@ class YouTubeResumableUploader(
         try {
             pfd.use { descriptor ->
                 FileInputStream(descriptor.fileDescriptor).use { fis ->
-                    if (offset > 0L) {
-                        fis.channel.position(offset)
+                    // Always prefer the exact byte size of the open file descriptor over potentially stale MediaStore columns
+                    val totalSize = resolveExactFileSize(uri, descriptor.statSize, fis)
+                    if (totalSize <= 0L) {
+                        DebugLogger.log("YouTubeUpload", "Video #${video.id}: cannot read exact file size")
+                        return@withContext UploadResult.FatalError("Cannot read video file size. Re-pick the video and try again.")
                     }
+
+                    var sessionUrl = video.uploadSessionUrl
+                    var offset = 0L
+
+                    // If an existing resumable session exists and file size still matches,
+                    // ask YouTube for its exact server-side byte offset before sending any bytes.
+                    if (!sessionUrl.isNullOrBlank()) {
+                        if (video.totalBytes > 0L && video.totalBytes != totalSize) {
+                            DebugLogger.log(
+                                "YouTubeUpload",
+                                "Video #${video.id}: file size changed (${video.totalBytes} -> $totalSize); starting fresh session"
+                            )
+                            sessionUrl = null
+                            videoDao.updateUploadProgress(video.id, null, 0L, totalSize)
+                        } else {
+                            when (val probe = probeResumeOffset(sessionUrl, totalSize, accessToken)) {
+                                is ResumeProbeResult.AlreadyCompleted -> {
+                                    videoDao.updateUploadProgress(video.id, sessionUrl, totalSize, totalSize)
+                                    onProgress(totalSize, totalSize)
+                                    DebugLogger.log("YouTubeUpload", "Probe confirmed upload already complete -> ${probe.youtubeVideoId}")
+                                    return@withContext UploadResult.Success(probe.youtubeVideoId)
+                                }
+                                is ResumeProbeResult.ResumeAt -> {
+                                    offset = probe.nextOffset.coerceIn(0L, totalSize)
+                                    DebugLogger.log("YouTubeUpload", "Resuming video #${video.id} at server-confirmed byte $offset/$totalSize")
+                                    videoDao.updateUploadProgress(video.id, sessionUrl, offset, totalSize)
+                                }
+                                is ResumeProbeResult.SessionExpired -> {
+                                    DebugLogger.log("YouTubeUpload", "Saved session expired for video #${video.id}; creating new session")
+                                    sessionUrl = null
+                                    offset = 0L
+                                    videoDao.updateUploadProgress(video.id, null, 0L, totalSize)
+                                }
+                                is ResumeProbeResult.AuthExpired -> {
+                                    return@withContext UploadResult.AuthExpired("YouTube authorization expired (HTTP 401). Reconnect your channel.")
+                                }
+                                is ResumeProbeResult.Retryable -> {
+                                    return@withContext UploadResult.RetryableError(probe.message)
+                                }
+                            }
+                        }
+                    }
+
+                    if (sessionUrl.isNullOrBlank()) {
+                        val initResult = initiateSession(video, accessToken, mimeType, totalSize)
+                        if (initResult.isFailure) {
+                            val msg = initResult.exceptionOrNull()?.message ?: "Session init failed"
+                            return@withContext when {
+                                msg.contains("(401)") -> {
+                                    DebugLogger.log("YouTubeUpload", "Init HTTP 401 auth expired for video #${video.id}")
+                                    UploadResult.AuthExpired("YouTube authorization expired (HTTP 401). Reconnect your channel.")
+                                }
+                                msg.contains("quotaExceeded", ignoreCase = true) -> {
+                                    DebugLogger.log("YouTubeUpload", "Init quotaExceeded for video #${video.id}")
+                                    UploadResult.QuotaExceeded("YouTube daily API quota exceeded. Try again tomorrow.")
+                                }
+                                msg.contains("(403)") -> {
+                                    DebugLogger.log("YouTubeUpload", "Init HTTP 403 forbidden for video #${video.id}: $msg")
+                                    UploadResult.FatalError("YouTube denied upload (HTTP 403): ${extractYouTubeErrorSummary(msg)}")
+                                }
+                                msg.contains("(400)") -> {
+                                    DebugLogger.log("YouTubeUpload", "Init HTTP 400 bad request for video #${video.id}: $msg")
+                                    UploadResult.FatalError("YouTube rejected video settings (HTTP 400): ${extractYouTubeErrorSummary(msg)}")
+                                }
+                                else -> {
+                                    DebugLogger.log("YouTubeUpload", "Init retryable error for video #${video.id}: $msg")
+                                    UploadResult.RetryableError(msg)
+                                }
+                            }
+                        }
+                        sessionUrl = initResult.getOrThrow()
+                        offset = 0L
+                        videoDao.updateUploadProgress(video.id, sessionUrl, 0L, totalSize)
+                    }
+
+                    onProgress(offset, totalSize)
 
                     val buffer = ByteArray(chunkSizeBytes)
                     while (offset < totalSize) {
+                        currentCoroutineContext().ensureActive()
+
+                        // Guarantee file cursor matches YouTube's exact expected byte offset before reading
+                        val seekOk = seekToExactOffset(fis, offset)
+                        if (!seekOk) {
+                            DebugLogger.log("YouTubeUpload", "Seek failed at offset=$offset; resetting upload session")
+                            videoDao.updateUploadProgress(video.id, null, 0L, totalSize)
+                            return@withContext UploadResult.RetryableError("File stream could not resume from offset. Restarting upload cleanly…")
+                        }
+
                         val toRead = minOf(chunkSizeBytes.toLong(), totalSize - offset).toInt()
                         val bytesRead = readFully(fis, buffer, toRead)
-                        if (bytesRead <= 0) break
+                        if (bytesRead <= 0) {
+                            DebugLogger.log("YouTubeUpload", "Unexpected EOF at offset=$offset/$totalSize; resetting session")
+                            videoDao.updateUploadProgress(video.id, null, 0L, totalSize)
+                            return@withContext UploadResult.RetryableError("Video file stream ended early. Retrying from start…")
+                        }
 
                         val endByte = offset + bytesRead - 1
                         val body = buffer.toRequestBody(mimeType.toMediaType(), 0, bytesRead)
@@ -141,12 +194,18 @@ class YouTubeResumableUploader(
 
                         val response = client.newCall(request).execute()
                         val code = response.code
+                        val rangeHeader = response.header("Range")
                         val responseBody = response.body?.string().orEmpty()
                         response.close()
 
                         when (code) {
                             308 -> {
-                                offset += bytesRead
+                                val serverOffset = parseRangeNextOffset(rangeHeader)
+                                offset = if (serverOffset != null && serverOffset in 0L..totalSize) {
+                                    serverOffset
+                                } else {
+                                    offset + bytesRead
+                                }
                                 videoDao.updateUploadProgress(video.id, sessionUrl, offset, totalSize)
                                 val pct = ((offset * 100) / totalSize.coerceAtLeast(1L)).toInt()
                                 DebugLogger.log("YouTubeUpload", "Chunk 308: $offset/$totalSize ($pct%)")
@@ -154,6 +213,7 @@ class YouTubeResumableUploader(
                             }
                             200, 201 -> {
                                 videoDao.updateUploadProgress(video.id, sessionUrl, totalSize, totalSize)
+                                onProgress(totalSize, totalSize)
                                 val ytId = runCatching {
                                     gson.fromJson(responseBody, JsonObject::class.java)
                                         ?.get("id")?.asString
@@ -178,10 +238,10 @@ class YouTubeResumableUploader(
                                 DebugLogger.log("YouTubeUpload", "Chunk HTTP 401 auth expired")
                                 return@withContext UploadResult.AuthExpired("YouTube authorization expired (HTTP 401). Reconnect your channel.")
                             }
-                            404, 410 -> {
-                                DebugLogger.log("YouTubeUpload", "Session expired HTTP $code; resetting progress")
+                            400, 404, 410 -> {
+                                DebugLogger.log("YouTubeUpload", "Session invalid/expired HTTP $code; resetting progress")
                                 videoDao.updateUploadProgress(video.id, null, 0L, totalSize)
-                                return@withContext UploadResult.RetryableError("Upload session expired ($code). Retrying from start.")
+                                return@withContext UploadResult.RetryableError("Upload session reset ($code). Retrying from start…")
                             }
                             in 500..599, 429 -> {
                                 DebugLogger.log("YouTubeUpload", "Transient server error HTTP $code")
@@ -199,6 +259,8 @@ class YouTubeResumableUploader(
             val msg = "Network interrupted during upload: ${e.message ?: "connection dropped"}"
             DebugLogger.log("YouTubeUpload", msg)
             return@withContext UploadResult.RetryableError(msg)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             val msg = "Upload error: ${e.message ?: "unexpected failure"}"
             DebugLogger.log("YouTubeUpload", msg)
@@ -206,6 +268,73 @@ class YouTubeResumableUploader(
         }
 
         UploadResult.RetryableError("Upload loop ended unexpectedly.")
+    }
+
+    private fun probeResumeOffset(
+        sessionUrl: String,
+        totalSize: Long,
+        accessToken: String
+    ): ResumeProbeResult {
+        return try {
+            val request = Request.Builder()
+                .url(sessionUrl)
+                .put(ByteArray(0).toRequestBody(null, 0, 0))
+                .header("Authorization", "Bearer $accessToken")
+                .header("Content-Range", "bytes */$totalSize")
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                val code = response.code
+                val rangeHeader = response.header("Range")
+                val body = response.body?.string().orEmpty()
+                when (code) {
+                    308 -> ResumeProbeResult.ResumeAt(parseRangeNextOffset(rangeHeader) ?: 0L)
+                    200, 201 -> {
+                        val ytId = runCatching {
+                            gson.fromJson(body, JsonObject::class.java)?.get("id")?.asString
+                        }.getOrNull()
+                        if (!ytId.isNullOrBlank()) {
+                            ResumeProbeResult.AlreadyCompleted(ytId)
+                        } else {
+                            ResumeProbeResult.SessionExpired
+                        }
+                    }
+                    401 -> ResumeProbeResult.AuthExpired
+                    400, 404, 410 -> ResumeProbeResult.SessionExpired
+                    else -> ResumeProbeResult.Retryable("Could not verify upload resume status (HTTP $code).")
+                }
+            }
+        } catch (e: IOException) {
+            ResumeProbeResult.Retryable("Network error checking resume position: ${e.message ?: "offline"}")
+        }
+    }
+
+    private fun seekToExactOffset(fis: FileInputStream, targetOffset: Long): Boolean {
+        return try {
+            val channel = fis.channel
+            if (channel.position() != targetOffset) {
+                channel.position(targetOffset)
+            }
+            channel.position() == targetOffset
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun resolveVideoMimeType(uri: Uri): String {
+        val detected = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        return if (!detected.isNullOrBlank() && detected.startsWith("video/")) {
+            detected
+        } else {
+            "video/mp4"
+        }
+    }
+
+    private fun resolveExactFileSize(uri: Uri, statSize: Long, fis: FileInputStream): Long {
+        val channelSize = runCatching { fis.channel.size() }.getOrDefault(-1L)
+        if (channelSize > 0L) return channelSize
+        if (statSize > 0L) return statSize
+        return queryFileSize(uri)
     }
 
     suspend fun uploadThumbnail(
@@ -290,7 +419,7 @@ class YouTubeResumableUploader(
             }
         }
 
-        val tagsJsonArray = com.google.gson.JsonArray().apply {
+        val tagsJsonArray = JsonArray().apply {
             normalized.tags.forEach { add(it) }
         }
 
@@ -321,7 +450,7 @@ class YouTubeResumableUploader(
 
             DebugLogger.log(
                 "YouTubeUpload",
-                "Init resumable Shorts session (${totalSize}B, ${video.width}x${video.height}, ${video.durationMs / 1000}s) -> HTTP $code"
+                "Init resumable Shorts session (${totalSize}B, $mimeType, ${video.width}x${video.height}, ${video.durationMs / 1000}s) -> HTTP $code"
             )
 
             if (code in 200..299 && !location.isNullOrBlank()) {
@@ -339,6 +468,18 @@ class YouTubeResumableUploader(
     )
 
     companion object {
+        /**
+         * Parses a YouTube HTTP 308 `Range` response header (e.g. `bytes=0-8388607`)
+         * and returns the exact next byte offset (`8388608`). Returns `null` if absent or malformed.
+         */
+        internal fun parseRangeNextOffset(rangeHeader: String?): Long? {
+            if (rangeHeader.isNullOrBlank()) return null
+            val match = Regex("bytes=\\d+-(\\d+)", RegexOption.IGNORE_CASE).find(rangeHeader.trim())
+                ?: return null
+            val lastReceived = match.groupValues[1].toLongOrNull() ?: return null
+            return if (lastReceived >= 0L) lastReceived + 1L else null
+        }
+
         internal fun buildShortsSnippetMetadata(
             rawTitle: String,
             rawDescription: String,

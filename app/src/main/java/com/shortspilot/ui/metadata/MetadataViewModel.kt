@@ -13,6 +13,8 @@ import com.shortspilot.data.remote.NetworkModule
 import com.shortspilot.data.repository.ShortsRepository
 import com.shortspilot.util.DebugLogger
 import com.shortspilot.util.KeyframeExtractor
+import com.shortspilot.util.VideoTrimmer
+import com.shortspilot.util.VideoUriHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -39,6 +41,7 @@ data class MetadataUiState(
     val defaultNiche: String = "General",
     val defaultLanguage: String = "English",
     val isGenerating: Boolean = false,
+    val isTrimming: Boolean = false,
     val isSaving: Boolean = false,
     val error: String? = null,
     val infoMessage: String? = null,
@@ -204,6 +207,56 @@ class MetadataViewModel(
 
     fun setThumbnailUri(uri: String?) {
         _uiState.update { it.copy(thumbnailUri = uri) }
+    }
+
+    fun trimVideo(startMs: Long, endMs: Long) {
+        val currentVideo = _uiState.value.video ?: return
+        if (_uiState.value.isTrimming) return
+        val (clampedStart, clampedEnd) = VideoTrimmer.clampTrimRangeMs(
+            startMs = startMs,
+            endMs = endMs,
+            totalDurationMs = currentVideo.durationMs
+        )
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTrimming = true, error = null) }
+            val result = VideoTrimmer.trimVideoLossless(
+                context = getApplication(),
+                sourceUri = Uri.parse(currentVideo.uri),
+                startMs = clampedStart,
+                endMs = clampedEnd,
+                videoId = currentVideo.id
+            )
+            result.onSuccess { trimmed ->
+                val oldUri = currentVideo.uri
+                val updated = repository.replaceTrimmedVideo(
+                    videoId = currentVideo.id,
+                    newUri = trimmed.outputUri.toString(),
+                    newDurationMs = trimmed.durationMs,
+                    newTotalBytes = trimmed.fileSizeBytes
+                )
+                VideoTrimmer.deleteIfOwnedTrimmedFile(getApplication(), oldUri)
+                _uiState.update {
+                    it.copy(
+                        video = updated ?: currentVideo.copy(
+                            uri = trimmed.outputUri.toString(),
+                            durationMs = trimmed.durationMs,
+                            totalBytes = trimmed.fileSizeBytes
+                        ),
+                        isTrimming = false,
+                        infoMessage = "Trimmed with sound & video to ${VideoUriHelper.formatDuration(trimmed.durationMs)}"
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.message ?: "Could not trim this video format."
+                DebugLogger.log("VideoTrimmer", "Trim failed for video #${currentVideo.id}: $msg")
+                _uiState.update {
+                    it.copy(
+                        isTrimming = false,
+                        error = "Trim failed: $msg"
+                    )
+                }
+            }
+        }
     }
 
     fun generateWithGemini() {

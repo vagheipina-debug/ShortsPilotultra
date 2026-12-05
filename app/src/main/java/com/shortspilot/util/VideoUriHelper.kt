@@ -2,12 +2,17 @@ package com.shortspilot.util
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
+import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.security.MessageDigest
+import java.util.Locale
 
 data class PickedVideoMeta(
     val uri: String,
@@ -21,30 +26,44 @@ data class PickedVideoMeta(
 
 object VideoUriHelper {
 
+    private val thumbCache = object : LruCache<String, Bitmap>(24) {}
+
     fun takePersistableReadPermission(context: Context, uri: Uri) {
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
+        if (uri.scheme == "content") {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
         }
     }
 
     suspend fun extractVideoMeta(context: Context, uri: Uri): PickedVideoMeta =
         withContext(Dispatchers.IO) {
             val resolver = context.contentResolver
-            var displayName = "short_${System.currentTimeMillis()}.mp4"
+            var displayName = uri.lastPathSegment?.substringAfterLast('/')
+                ?.takeIf { it.isNotBlank() }
+                ?: "short_${System.currentTimeMillis()}.mp4"
             var fileSize = 0L
 
-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                        if (nameIdx >= 0) displayName = cursor.getString(nameIdx) ?: displayName
-                        if (sizeIdx >= 0) fileSize = cursor.getLong(sizeIdx)
-                    }
+            if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                val f = File(uri.path!!)
+                if (f.exists()) {
+                    displayName = f.name
+                    fileSize = f.length()
                 }
+            } else {
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                    ?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                            if (nameIdx >= 0) displayName = cursor.getString(nameIdx) ?: displayName
+                            if (sizeIdx >= 0) fileSize = cursor.getLong(sizeIdx)
+                        }
+                    }
+            }
 
             if (fileSize <= 0L) {
                 fileSize = runCatching {
@@ -88,10 +107,70 @@ object VideoUriHelper {
             )
         }
 
+    /**
+     * Loads a tiny, memory-cached video frame thumbnail on Dispatchers.IO so queue scrolling stays 60fps.
+     */
+    suspend fun loadCachedThumbnail(context: Context, uriString: String): Bitmap? {
+        thumbCache.get(uriString)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, Uri.parse(uriString))
+                val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(
+                        500_000L,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        180,
+                        260
+                    ) ?: retriever.getScaledFrameAtTime(
+                        0L,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        180,
+                        260
+                    )
+                } else {
+                    retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { raw ->
+                        val ratio = minOf(180f / raw.width.coerceAtLeast(1), 260f / raw.height.coerceAtLeast(1), 1f)
+                        if (ratio < 1f) {
+                            Bitmap.createScaledBitmap(
+                                raw,
+                                (raw.width * ratio).toInt().coerceAtLeast(1),
+                                (raw.height * ratio).toInt().coerceAtLeast(1),
+                                true
+                            ).also { if (it !== raw) raw.recycle() }
+                        } else {
+                            raw
+                        }
+                    }
+                }
+                if (bmp != null) {
+                    thumbCache.put(uriString, bmp)
+                }
+                bmp
+            } catch (_: Exception) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+    }
+
     fun isShortsCompatible(width: Int, height: Int, durationMs: Long): Boolean {
         if (durationMs > 180_000L) return false
         if (width <= 0 || height <= 0) return false
         return height >= width
+    }
+
+    fun formatDuration(durationMs: Long): String {
+        val totalSec = (durationMs.coerceAtLeast(0L) / 1000L)
+        val hours = totalSec / 3600L
+        val minutes = (totalSec % 3600L) / 60L
+        val seconds = totalSec % 60L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%d:%02d", minutes, seconds)
+        }
     }
 
     private fun computePartialHash(context: Context, uri: Uri, fileSize: Long): String {
