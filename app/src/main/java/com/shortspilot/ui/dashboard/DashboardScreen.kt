@@ -668,6 +668,19 @@ private fun VideoQueueCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
+                val isVerticalShort = VideoUriHelper.isShortsCompatible(video.width, video.height, video.durationMs)
+                if (!isVerticalShort && video.width > 0 && video.height > 0) {
+                    val reason = when {
+                        video.width > video.height -> "Horizontal (${video.width}×${video.height}) — YouTube classifies landscape videos as regular Videos, not Shorts."
+                        else -> "Over 3 min (${video.durationMs / 1000}s) — YouTube classifies clips over 3 min as regular Videos."
+                    }
+                    Text(
+                        text = reason,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioAmber
+                    )
+                }
+
                 if (video.status == VideoStatus.PENDING && video.title.isNullOrBlank()) {
                     Text(
                         text = "Tap to add title, description & hashtags",

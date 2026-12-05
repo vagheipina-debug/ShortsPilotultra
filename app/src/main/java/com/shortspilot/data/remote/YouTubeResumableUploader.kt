@@ -276,14 +276,11 @@ class YouTubeResumableUploader(
         mimeType: String,
         totalSize: Long
     ): Result<String> = runCatching {
-        val fullDescription = buildString {
-            append(video.description.orEmpty().trim())
-            val tags = video.hashtags.orEmpty().trim()
-            if (tags.isNotBlank()) {
-                if (isNotEmpty()) append("\n\n")
-                append(tags)
-            }
-        }
+        val normalized = buildShortsSnippetMetadata(
+            rawTitle = video.title ?: video.displayName,
+            rawDescription = video.description.orEmpty(),
+            rawHashtags = video.hashtags.orEmpty()
+        )
 
         val statusObj = JsonObject().apply {
             addProperty("privacyStatus", "private")
@@ -293,9 +290,14 @@ class YouTubeResumableUploader(
             }
         }
 
+        val tagsJsonArray = com.google.gson.JsonArray().apply {
+            normalized.tags.forEach { add(it) }
+        }
+
         val snippetObj = JsonObject().apply {
-            addProperty("title", (video.title ?: video.displayName).take(100))
-            addProperty("description", fullDescription)
+            addProperty("title", normalized.title)
+            addProperty("description", normalized.description)
+            add("tags", tagsJsonArray)
             addProperty("categoryId", "22")
         }
 
@@ -317,13 +319,77 @@ class YouTubeResumableUploader(
             val code = response.code
             val err = if (!response.isSuccessful) response.body?.string().orEmpty() else ""
 
-            DebugLogger.log("YouTubeUpload", "Init resumable session (${totalSize}B) -> HTTP $code")
+            DebugLogger.log(
+                "YouTubeUpload",
+                "Init resumable Shorts session (${totalSize}B, ${video.width}x${video.height}, ${video.durationMs / 1000}s) -> HTTP $code"
+            )
 
             if (code in 200..299 && !location.isNullOrBlank()) {
                 location
             } else {
                 throw IllegalStateException("Init failed ($code): $err")
             }
+        }
+    }
+
+    internal data class ShortsSnippetMetadata(
+        val title: String,
+        val description: String,
+        val tags: List<String>
+    )
+
+    companion object {
+        internal fun buildShortsSnippetMetadata(
+            rawTitle: String,
+            rawDescription: String,
+            rawHashtags: String
+        ): ShortsSnippetMetadata {
+            val baseTitle = rawTitle.trim().ifBlank { "New Short" }
+            val hasShortsInTitle = baseTitle.contains("#short", ignoreCase = true)
+            val finalTitle = if (hasShortsInTitle) {
+                baseTitle.take(100)
+            } else {
+                val maxBase = 100 - " #Shorts".length
+                "${baseTitle.take(maxBase).trimEnd()} #Shorts"
+            }
+
+            val cleanTagsText = rawHashtags.trim()
+            val tagsWithShorts = if (cleanTagsText.contains("#short", ignoreCase = true)) {
+                cleanTagsText
+            } else if (cleanTagsText.isBlank()) {
+                "#Shorts"
+            } else {
+                "#Shorts $cleanTagsText"
+            }
+
+            val finalDescription = buildString {
+                val desc = rawDescription.trim()
+                if (desc.isNotEmpty()) {
+                    append(desc)
+                    append("\n\n")
+                }
+                append(tagsWithShorts)
+            }
+
+            val parsedTags = buildList {
+                add("shorts")
+                add("youtubeshorts")
+                tagsWithShorts
+                    .split(Regex("[\\s,]+"))
+                    .map { it.trim().removePrefix("#").trim() }
+                    .filter { it.isNotBlank() }
+                    .forEach { tag ->
+                        if (none { it.equals(tag, ignoreCase = true) }) {
+                            add(tag)
+                        }
+                    }
+            }
+
+            return ShortsSnippetMetadata(
+                title = finalTitle,
+                description = finalDescription,
+                tags = parsedTags
+            )
         }
     }
 
