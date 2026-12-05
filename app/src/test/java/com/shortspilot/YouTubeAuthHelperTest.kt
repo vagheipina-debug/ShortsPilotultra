@@ -10,10 +10,15 @@ import org.junit.Test
 class YouTubeAuthHelperTest {
 
     @Test
-    fun mapsDeveloperErrorToSha1AndPackageGuidance() {
-        val msg = YouTubeAuthHelper.mapAuthStatusCode(CommonStatusCodes.DEVELOPER_ERROR)
-        assertTrue(msg.contains("com.shortspilot"))
-        assertTrue(msg.contains("SHA-1"))
+    fun mapsDeveloperErrorAnd28444ToSha1AndPackageGuidance() {
+        val msg10 = YouTubeAuthHelper.mapAuthStatusCode(CommonStatusCodes.DEVELOPER_ERROR)
+        assertTrue(msg10.contains("com.shortspilot"))
+        assertTrue(msg10.contains("SHA-1"))
+
+        val msg28444 = YouTubeAuthHelper.mapAuthStatusCode(28444)
+        assertTrue(msg28444.contains("28444"))
+        assertTrue(msg28444.contains("com.shortspilot"))
+        assertTrue(msg28444.contains("SHA-1"))
     }
 
     @Test

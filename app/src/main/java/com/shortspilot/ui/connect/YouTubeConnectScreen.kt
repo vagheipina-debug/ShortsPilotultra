@@ -1,5 +1,8 @@
 package com.shortspilot.ui.connect
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,6 +19,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -25,6 +29,7 @@ import com.shortspilot.ui.components.StudioCard
 import com.shortspilot.ui.components.StudioSectionHeader
 import com.shortspilot.ui.components.StudioStatusPill
 import com.shortspilot.ui.theme.*
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -34,13 +39,17 @@ fun YouTubeConnectScreen(
 ) {
     val settings by viewModel.settings.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
     var showDisconnectDialog by remember { mutableStateOf(false) }
     var showSetupChecklist by remember { mutableStateOf(false) }
 
     val authLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { activityResult ->
-        viewModel.onResolutionResult(activityResult.resultCode, activityResult.data)
+        viewModel.onResolutionResult(context, activityResult.resultCode, activityResult.data)
     }
 
     LaunchedEffect(uiState.pendingResolution) {
@@ -52,6 +61,7 @@ fun YouTubeConnectScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -191,7 +201,7 @@ fun YouTubeConnectScreen(
                     }
                 } else if (!settings.isYouTubeConnected || settings.authNeedsReauth) {
                     Button(
-                        onClick = { viewModel.startAuthorization() },
+                        onClick = { viewModel.startAuthorization(context) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 50.dp)
@@ -310,6 +320,66 @@ fun YouTubeConnectScreen(
                 }
             }
 
+            // Live Installed App Signing Fingerprint Card (zero guesswork for Google Cloud OAuth Client!)
+            StudioCard {
+                StudioSectionHeader(
+                    title = "Installed App Signing Identity",
+                    subtitle = "Must match your Android OAuth Client in Google Cloud",
+                    icon = Icons.Rounded.Fingerprint
+                )
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = StudioBackground,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Package Name",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = uiState.installedPackageName,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Text(
+                            text = "Installed APK SHA-1",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = uiState.installedApkSha1,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = StudioTertiary
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                FilledTonalButton(
+                    onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("ShortsPilot SHA-1", uiState.installedApkSha1))
+                        scope.launch { snackbarHostState.showSnackbar("Copied installed APK SHA-1") }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("copy_sha1_button")
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Copy Installed SHA-1")
+                }
+            }
+
             // Permissions & Security Card
             StudioCard {
                 StudioSectionHeader(
@@ -370,7 +440,7 @@ fun YouTubeConnectScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Required once per project to avoid Error 10 / 12500 / 403",
+                                text = "Required once per project to avoid Error 10 / 28444 / 12500 / 403",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -390,8 +460,8 @@ fun YouTubeConnectScreen(
                     ) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         ChecklistStep("1. Enable YouTube Data API v3 in APIs & Services -> Library.")
-                        ChecklistStep("2. Configure OAuth Consent Screen (External) and add your Gmail under Test Users.")
-                        ChecklistStep("3. Create an Android OAuth 2.0 Client ID with package name com.shortspilot and your APK signing SHA-1.")
+                        ChecklistStep("2. Configure Google Auth Platform -> Audience (External) and add your Gmail under Test Users.")
+                        ChecklistStep("3. Create an Android OAuth 2.0 Client ID matching the exact Package Name and Installed APK SHA-1 shown above.")
                         ChecklistStep("4. Ensure the signed-in Google account already has a YouTube channel created.")
                     }
                 }

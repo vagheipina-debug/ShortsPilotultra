@@ -1,8 +1,8 @@
 package com.shortspilot.ui.connect
 
-import android.app.Activity
 import android.app.Application
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
@@ -10,7 +10,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.shortspilot.data.preferences.UserSettings
 import com.shortspilot.data.repository.ShortsRepository
-import com.shortspilot.util.DebugLogger
 import com.shortspilot.util.YouTubeAuthHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,7 +24,9 @@ data class YouTubeConnectUiState(
     val busyMessage: String? = null,
     val errorMessage: String? = null,
     val successMessage: String? = null,
-    val pendingResolution: PendingIntent? = null
+    val pendingResolution: PendingIntent? = null,
+    val installedPackageName: String = "",
+    val installedApkSha1: String = ""
 )
 
 class YouTubeConnectViewModel(
@@ -40,7 +41,12 @@ class YouTubeConnectViewModel(
             initialValue = UserSettings()
         )
 
-    private val _uiState = MutableStateFlow(YouTubeConnectUiState())
+    private val _uiState = MutableStateFlow(
+        YouTubeConnectUiState(
+            installedPackageName = application.packageName,
+            installedApkSha1 = YouTubeAuthHelper.getInstalledApkSha1(application) ?: "Unavailable"
+        )
+    )
     val uiState: StateFlow<YouTubeConnectUiState> = _uiState.asStateFlow()
 
     fun consumeResolutionIntent() {
@@ -51,7 +57,7 @@ class YouTubeConnectViewModel(
         _uiState.update { it.copy(errorMessage = null, successMessage = null) }
     }
 
-    fun startAuthorization() {
+    fun startAuthorization(activityContext: Context = getApplication()) {
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -61,7 +67,7 @@ class YouTubeConnectViewModel(
                     successMessage = null
                 )
             }
-            when (val res = YouTubeAuthHelper.authorizeInteractive(getApplication())) {
+            when (val res = YouTubeAuthHelper.authorizeInteractive(activityContext)) {
                 is YouTubeAuthHelper.AuthFlowResult.Authorized -> {
                     fetchAndSaveChannel(res.accessToken)
                 }
@@ -87,19 +93,12 @@ class YouTubeConnectViewModel(
         }
     }
 
-    fun onResolutionResult(resultCode: Int, data: Intent?) {
-        if (resultCode != Activity.RESULT_OK) {
-            DebugLogger.log("YouTubeAuth", "User canceled or dismissed consent sheet (resultCode=$resultCode)")
-            _uiState.update {
-                it.copy(
-                    isBusy = false,
-                    busyMessage = null,
-                    errorMessage = "Google authorization was canceled. Tap Connect to try again."
-                )
-            }
-            return
-        }
-
+    /**
+     * Always parses the intent through AuthorizationClient.getAuthorizationResultFromIntent()
+     * so real Google Play Services ApiException codes (e.g. 10, 28444, 12500) are surfaced
+     * instead of being masked as a generic cancellation.
+     */
+    fun onResolutionResult(activityContext: Context, resultCode: Int, data: Intent?) {
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -108,7 +107,11 @@ class YouTubeConnectViewModel(
                     errorMessage = null
                 )
             }
-            val tokenResult = YouTubeAuthHelper.parseAuthorizationIntent(getApplication(), data)
+            val tokenResult = YouTubeAuthHelper.parseAuthorizationIntent(
+                context = activityContext,
+                resultCode = resultCode,
+                data = data
+            )
             if (tokenResult.isSuccess) {
                 fetchAndSaveChannel(tokenResult.getOrThrow())
             } else {

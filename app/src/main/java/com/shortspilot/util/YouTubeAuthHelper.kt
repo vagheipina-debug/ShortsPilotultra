@@ -1,8 +1,11 @@
 package com.shortspilot.util
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
@@ -21,6 +24,7 @@ import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -83,6 +87,31 @@ object YouTubeAuthHelper {
     }
 
     /**
+     * Reads the exact SHA-1 signing certificate fingerprint of the currently installed APK.
+     */
+    @Suppress("DEPRECATION")
+    fun getInstalledApkSha1(context: Context): String? {
+        return runCatching {
+            val pm = context.packageManager
+            val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                val signingInfo = info.signingInfo ?: return null
+                if (signingInfo.hasMultipleSigners()) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo.signingCertificateHistory
+                }
+            } else {
+                val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+                info.signatures
+            }
+            val certBytes = signatures?.firstOrNull()?.toByteArray() ?: return null
+            val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+            digest.joinToString(":") { byte -> "%02X".format(byte) }
+        }.getOrNull()
+    }
+
+    /**
      * Interactive authorization using Google Identity Services AuthorizationClient.
      * Returns either an immediate valid accessToken, a PendingIntent to launch via
      * ActivityResultContracts.StartIntentSenderForResult, or an actionable error.
@@ -94,7 +123,11 @@ object YouTubeAuthHelper {
             return@withContext AuthFlowResult.Error(msg)
         }
         try {
-            val authClient = Identity.getAuthorizationClient(context)
+            val authClient = if (context is Activity) {
+                Identity.getAuthorizationClient(context)
+            } else {
+                Identity.getAuthorizationClient(context.applicationContext)
+            }
             val result = authClient.authorize(buildAuthorizationRequest()).awaitTask()
             if (result.hasResolution()) {
                 val pendingIntent = result.pendingIntent
@@ -123,14 +156,27 @@ object YouTubeAuthHelper {
 
     /**
      * Parses the activity result returned from StartIntentSenderForResult.
+     * Always invokes getAuthorizationResultFromIntent(data) when data != null, even if
+     * resultCode != RESULT_OK, so real Google Play Services ApiException codes are surfaced.
      */
-    fun parseAuthorizationIntent(context: Context, data: Intent?): Result<String> {
+    fun parseAuthorizationIntent(context: Context, resultCode: Int, data: Intent?): Result<String> {
+        DebugLogger.log("YouTubeAuth", "Resolution returned resultCode=$resultCode, hasData=${data != null}")
         if (data == null) {
-            return Result.failure(IllegalStateException("Authorization was canceled before completing."))
+            val msg = if (resultCode == Activity.RESULT_CANCELED) {
+                "Google authorization closed without a result. If you did not tap Cancel, verify that your Android OAuth Client ID in Google Cloud Console matches the exact Package Name and Installed APK SHA-1 shown below, and that your Gmail is listed under Audience -> Test users."
+            } else {
+                "Google authorization returned no data (resultCode=$resultCode)."
+            }
+            DebugLogger.log("YouTubeAuth", msg)
+            return Result.failure(IllegalStateException(msg))
         }
         return runCatching {
-            val result = Identity.getAuthorizationClient(context)
-                .getAuthorizationResultFromIntent(data)
+            val authClient = if (context is Activity) {
+                Identity.getAuthorizationClient(context)
+            } else {
+                Identity.getAuthorizationClient(context.applicationContext)
+            }
+            val result = authClient.getAuthorizationResultFromIntent(data)
             val token = result.accessToken
             if (token.isNullOrBlank()) {
                 throw IllegalStateException("Google authorization finished without an access token.")
@@ -138,8 +184,9 @@ object YouTubeAuthHelper {
             DebugLogger.log("YouTubeAuth", "Consent granted and access token acquired")
             token
         }.recoverCatching { err ->
+            val code = (err as? ApiException)?.statusCode
             val friendly = mapAuthException(err)
-            DebugLogger.log("YouTubeAuth", "Consent result error: $friendly")
+            DebugLogger.log("YouTubeAuth", "Consent result error (code=$code, resultCode=$resultCode): $friendly")
             throw IllegalStateException(friendly, err)
         }
     }
@@ -325,14 +372,14 @@ object YouTubeAuthHelper {
 
     internal fun mapAuthStatusCode(statusCode: Int, rawMessage: String? = null): String {
         return when (statusCode) {
-            CommonStatusCodes.DEVELOPER_ERROR -> // 10
-                "Google OAuth configuration mismatch (Error 10: DEVELOPER_ERROR). Create an Android OAuth 2.0 Client ID in Google Cloud Console matching package com.shortspilot and this app's signing SHA-1 fingerprint."
+            CommonStatusCodes.DEVELOPER_ERROR, 28444 -> // 10 or Identity Auth developer mismatch
+                "Google OAuth configuration mismatch (Error $statusCode). Make sure your Android OAuth 2.0 Client ID in Google Cloud Console matches package com.shortspilot and the exact Installed App SHA-1 shown below, and that your Gmail is listed under Audience -> Test users."
             CommonStatusCodes.CANCELED, 12501 ->
-                "Sign-in was canceled before granting YouTube access."
+                "Sign-in was canceled (Error $statusCode). If you did not cancel, verify your Android OAuth Client SHA-1 and Test users in Google Cloud Console."
             CommonStatusCodes.NETWORK_ERROR -> // 7
-                "Network error while contacting Google Play Services. Check your internet connection and try again."
+                "Network error while contacting Google Play Services (Error 7). Check your internet connection and try again."
             CommonStatusCodes.SIGN_IN_REQUIRED -> // 4
-                "Google sign-in is required. Tap Connect Google & YouTube to continue."
+                "Google sign-in is required (Error 4). Tap Connect Google & YouTube to continue."
             CommonStatusCodes.INTERNAL_ERROR -> // 8
                 "Temporary Google Play Services internal error (Error 8). Wait a moment and retry."
             12500 ->
