@@ -29,6 +29,14 @@ class ScheduleViewModel(
         viewModelScope.launch { repository.updateSlot(slot.copy(hour = hour, minute = minute)) }
     }
 
+    fun addSlot(hour: Int, minute: Int, label: String) {
+        viewModelScope.launch { repository.addSlot(hour, minute, label) }
+    }
+
+    fun deleteSlot(slotId: Int) {
+        viewModelScope.launch { repository.deleteSlot(slotId) }
+    }
+
     class Factory(private val repository: ShortsRepository) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {

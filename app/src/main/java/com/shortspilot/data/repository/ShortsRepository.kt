@@ -237,6 +237,22 @@ class ShortsRepository(
 
     suspend fun updateSlot(slot: ScheduleSlotEntity) = slotDao.update(slot)
 
+    suspend fun addSlot(hour: Int, minute: Int, label: String): ScheduleSlotEntity {
+        val nextId = slotDao.getMaxId() + 1
+        val cleanLabel = label.trim().ifBlank { "Short Slot #$nextId" }
+        val slot = ScheduleSlotEntity(
+            id = nextId,
+            hour = hour.coerceIn(0, 23),
+            minute = minute.coerceIn(0, 59),
+            label = cleanLabel,
+            isEnabled = true
+        )
+        slotDao.insert(slot)
+        return slot
+    }
+
+    suspend fun deleteSlot(slotId: Int) = slotDao.deleteById(slotId)
+
     suspend fun recordHistory(entry: UploadHistoryEntity) = historyDao.insert(entry)
 
     suspend fun clearHistory() = historyDao.clearAll()

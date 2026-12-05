@@ -17,7 +17,7 @@ object ScheduleCalculator {
         dailyLimit: Int,
         nowMillis: Long = System.currentTimeMillis(),
         minLeadMinutes: Long = 5L,
-        maxLookaheadDays: Int = 30
+        maxLookaheadDays: Int = 90
     ): Long? {
         if (enabledSlots.isEmpty()) return null
 

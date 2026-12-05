@@ -143,6 +143,6 @@ class AppPreferences(private val context: Context) {
     }
 
     suspend fun setDailyUploadLimit(limit: Int) {
-        context.dataStore.edit { it[Keys.DAILY_UPLOAD_LIMIT] = limit.coerceIn(1, 10) }
+        context.dataStore.edit { it[Keys.DAILY_UPLOAD_LIMIT] = limit.coerceIn(1, 50) }
     }
 }

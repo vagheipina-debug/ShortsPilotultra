@@ -1,6 +1,5 @@
 package com.shortspilot.ui.schedule
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,6 +26,7 @@ fun ScheduleScreen(
 ) {
     val slots by viewModel.slots.collectAsState()
     var editingSlot by remember { mutableStateOf<ScheduleSlotEntity?>(null) }
+    var showAddSlotDialog by remember { mutableStateOf(false) }
 
     val enabledCount = remember(slots) { slots.count { it.isEnabled } }
 
@@ -49,13 +49,24 @@ fun ScheduleScreen(
                     }
                 }
             )
+        },
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = { showAddSlotDialog = true },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = RoundedCornerShape(16.dp),
+                icon = { Icon(Icons.Rounded.AddAlarm, contentDescription = null) },
+                text = { Text("Add Slot") },
+                modifier = Modifier.testTag("add_schedule_slot_fab")
+            )
         }
     ) { padding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(key = "schedule_info") {
@@ -79,7 +90,7 @@ fun ScheduleScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Videos upload as Private with scheduled publishAt timestamps across up to 3 Shorts per day.",
+                                text = "Videos upload as Private with scheduled publishAt timestamps up to 90 days ahead. Add extra slots here to publish more Shorts per day.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -172,11 +183,25 @@ fun ScheduleScreen(
                             }
                         }
 
-                        Switch(
-                            checked = slot.isEnabled,
-                            onCheckedChange = { viewModel.toggleSlot(slot.id, it) },
-                            modifier = Modifier.testTag("slot_switch_${slot.id}")
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (slots.size > 1) {
+                                IconButton(
+                                    onClick = { viewModel.deleteSlot(slot.id) },
+                                    modifier = Modifier.testTag("delete_slot_${slot.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Delete slot ${slot.label}",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = slot.isEnabled,
+                                onCheckedChange = { viewModel.toggleSlot(slot.id, it) },
+                                modifier = Modifier.testTag("slot_switch_${slot.id}")
+                            )
+                        }
                     }
                 }
             }
@@ -202,6 +227,41 @@ fun ScheduleScreen(
             },
             dismissButton = {
                 TextButton(onClick = { editingSlot = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showAddSlotDialog) {
+        var labelInput by remember { mutableStateOf("Short Slot #${slots.size + 1}") }
+        val pickerState = rememberTimePickerState(
+            initialHour = 18,
+            initialMinute = 0,
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { showAddSlotDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Add Daily IST Slot") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = labelInput,
+                        onValueChange = { labelInput = it },
+                        label = { Text("Slot Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    TimePicker(state = pickerState)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.addSlot(pickerState.hour, pickerState.minute, labelInput)
+                    showAddSlotDialog = false
+                }) { Text("Add Slot") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddSlotDialog = false }) { Text("Cancel") }
             }
         )
     }

@@ -451,14 +451,14 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Daily Upload Limit",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Maximum Shorts scheduled per calendar day",
+                            text = "Maximum Shorts scheduled per day (up to 50)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -476,11 +476,22 @@ fun SettingsScreen(
                             color = StudioSecondary
                         )
                         IconButton(
-                            onClick = { viewModel.setDailyLimit((settings.dailyUploadLimit + 1).coerceAtMost(10)) },
+                            onClick = { viewModel.setDailyLimit((settings.dailyUploadLimit + 1).coerceAtMost(50)) },
                             modifier = Modifier.testTag("daily_limit_plus")
                         ) {
                             Icon(Icons.Rounded.AddCircleOutline, contentDescription = "Increase daily limit")
                         }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf(3, 6, 10, 20, 50)) { preset ->
+                        FilterChip(
+                            selected = settings.dailyUploadLimit == preset,
+                            onClick = { viewModel.setDailyLimit(preset) },
+                            label = { Text("$preset / day") },
+                            modifier = Modifier.testTag("daily_limit_preset_$preset")
+                        )
                     }
                 }
             }

@@ -48,6 +48,7 @@ class ShortsRepositoryRobolectricTest {
         prefs.setApplySameMetadataToAll(false)
         prefs.saveDefaultMetadataTemplate("", "", "#Shorts")
         prefs.setConnectedAccount(null, null, null, null, needsReauth = false)
+        prefs.setDailyUploadLimit(3)
         db.close()
     }
 
@@ -181,5 +182,20 @@ class ShortsRepositoryRobolectricTest {
         assertNull(retried.errorMessage)
         assertNotNull(retried.scheduledPublishAt)
         assertTrue(retried.scheduledPublishAt!! > System.currentTimeMillis())
+    }
+
+    @Test
+    fun dailyUploadLimitSupportsUpToFiftyAndExtraScheduleSlots() = runTest {
+        repo.setDailyUploadLimit(25)
+        assertEquals(25, repo.userSettings.first().dailyUploadLimit)
+
+        repo.setDailyUploadLimit(100)
+        assertEquals(50, repo.userSettings.first().dailyUploadLimit)
+
+        val extra = repo.addSlot(17, 30, "Late Afternoon Short")
+        assertEquals(4, repo.scheduleSlots.first().size)
+
+        repo.deleteSlot(extra.id)
+        assertEquals(3, repo.scheduleSlots.first().size)
     }
 }
