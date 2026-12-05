@@ -21,7 +21,7 @@ class QueueCheckWorker(
     companion object {
         private const val PERIODIC_WORK_NAME = "shortspilot_periodic_queue_check"
 
-        suspend fun schedulePeriodic(context: Context) {
+        suspend fun schedulePeriodic(context: Context, replace: Boolean = false) {
             val app = context.applicationContext as ShortsPilotApp
             val settings = app.repository.userSettings.first()
 
@@ -37,7 +37,7 @@ class QueueCheckWorker(
 
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 PERIODIC_WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                if (replace) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP,
                 request
             )
         }

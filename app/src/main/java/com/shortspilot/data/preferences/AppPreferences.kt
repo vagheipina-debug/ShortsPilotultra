@@ -24,7 +24,7 @@ data class UserSettings(
     val connectedChannelAvatarUrl: String? = null,
     val connectedChannelId: String? = null,
     val authNeedsReauth: Boolean = false,
-    val wifiOnlyUpload: Boolean = true,
+    val wifiOnlyUpload: Boolean = false,
     val autoScheduleEnabled: Boolean = true,
     val dailyUploadLimit: Int = 3,
     val defaultPrivacyStatus: String = "private"
@@ -72,7 +72,7 @@ class AppPreferences(private val context: Context) {
             connectedChannelAvatarUrl = prefs[Keys.CONNECTED_CHANNEL_AVATAR_URL],
             connectedChannelId = prefs[Keys.CONNECTED_CHANNEL_ID],
             authNeedsReauth = prefs[Keys.AUTH_NEEDS_REAUTH] ?: false,
-            wifiOnlyUpload = prefs[Keys.WIFI_ONLY_UPLOAD] ?: true,
+            wifiOnlyUpload = prefs[Keys.WIFI_ONLY_UPLOAD] ?: false,
             autoScheduleEnabled = prefs[Keys.AUTO_SCHEDULE_ENABLED] ?: true,
             dailyUploadLimit = prefs[Keys.DAILY_UPLOAD_LIMIT] ?: 3,
             defaultPrivacyStatus = prefs[Keys.DEFAULT_PRIVACY_STATUS] ?: "private"

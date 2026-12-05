@@ -319,6 +319,14 @@ class MetadataViewModel(
                 "Metadata",
                 "Saved video #$videoId as READY (custom=${state.isCustomMetadata}, manualSlot=${state.isManualScheduleOverride}, hasThumb=${state.thumbnailUri != null})"
             )
+            val settings = repository.userSettings.first()
+            if (settings.isYouTubeConnected && !settings.authNeedsReauth) {
+                com.shortspilot.worker.UploadShortWorker.enqueueUpload(
+                    context = getApplication(),
+                    videoId = videoId,
+                    replaceExisting = false
+                )
+            }
             _uiState.update { it.copy(isSaving = false, savedSuccess = true) }
         }
     }

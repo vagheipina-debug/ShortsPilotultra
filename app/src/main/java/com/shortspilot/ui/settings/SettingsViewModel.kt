@@ -183,7 +183,11 @@ class SettingsViewModel(
         repository.setDefaultLanguage(language)
     }
 
-    fun setWifiOnly(enabled: Boolean) = viewModelScope.launch { repository.setWifiOnlyUpload(enabled) }
+    fun setWifiOnly(enabled: Boolean) = viewModelScope.launch {
+        repository.setWifiOnlyUpload(enabled)
+        com.shortspilot.worker.QueueCheckWorker.schedulePeriodic(getApplication(), replace = true)
+        _statusMessage.value = if (enabled) "Wi-Fi Only uploads enabled" else "Mobile data & Wi-Fi uploads enabled"
+    }
     fun setAutoSchedule(enabled: Boolean) = viewModelScope.launch { repository.setAutoScheduleEnabled(enabled) }
     fun setDailyLimit(limit: Int) = viewModelScope.launch {
         repository.setDailyUploadLimit(limit)

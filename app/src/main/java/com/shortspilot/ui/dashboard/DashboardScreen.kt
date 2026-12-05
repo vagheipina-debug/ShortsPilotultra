@@ -1,6 +1,12 @@
 package com.shortspilot.ui.dashboard
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -24,6 +30,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.shortspilot.data.local.entity.QueuedVideoEntity
 import com.shortspilot.data.repository.EnqueueResult
@@ -31,7 +38,6 @@ import com.shortspilot.data.repository.ShortsRepository
 import com.shortspilot.domain.model.VideoStatus
 import com.shortspilot.ui.components.ChannelAvatar
 import com.shortspilot.ui.components.StudioCard
-import com.shortspilot.ui.components.StudioStatusPill
 import com.shortspilot.ui.components.VideoStatusBadge
 import com.shortspilot.ui.theme.*
 import com.shortspilot.util.VideoUriHelper
@@ -65,6 +71,39 @@ fun DashboardScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedFilter by remember { mutableStateOf(QueueFilter.ALL) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Upload proceeds whether or not notifications are allowed */ }
+
+    fun triggerUpload(videoId: Long? = null) {
+        scope.launch {
+            val settings = uiState.settings
+            if (!settings.isYouTubeConnected || settings.authNeedsReauth) {
+                snackbarHostState.showSnackbar("Connect your YouTube channel first.")
+                onOpenConnect()
+                return@launch
+            }
+            if (isBlockedByWifiOnly(context, settings.wifiOnlyUpload)) {
+                val res = snackbarHostState.showSnackbar(
+                    message = "Wi-Fi Only is ON (you're on mobile data). Turn it off in Settings to upload now.",
+                    actionLabel = "Settings",
+                    duration = SnackbarDuration.Long
+                )
+                if (res == SnackbarResult.ActionPerformed) onOpenSettings()
+                return@launch
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            UploadShortWorker.enqueueUpload(context, videoId = videoId, replaceExisting = true)
+            snackbarHostState.showSnackbar(
+                if (videoId != null) "Starting upload to YouTube…" else "Uploading READY queue to YouTube…"
+            )
+        }
+    }
 
     val filteredVideos by remember(uiState.videos, selectedFilter) {
         derivedStateOf {
@@ -126,6 +165,10 @@ fun DashboardScreen(
                 }
             }
 
+            if (autoFilledCount > 0 && uiState.settings.isYouTubeConnected && !uiState.settings.authNeedsReauth) {
+                UploadShortWorker.enqueueUpload(context, replaceExisting = false)
+            }
+
             if (singleAddedId != null) {
                 if (warnedNonShort) {
                     snackbarHostState.showSnackbar("Heads up: clip is horizontal or over 3 min.")
@@ -134,7 +177,7 @@ fun DashboardScreen(
             } else {
                 val summary = buildString {
                     if (addedCount > 0) append("Added $addedCount video(s)")
-                    if (autoFilledCount > 0) append(" ($autoFilledCount auto-filled from template)")
+                    if (autoFilledCount > 0) append(" ($autoFilledCount auto-filled & queued)")
                     if (duplicateCount > 0) {
                         if (isNotEmpty()) append(" • ")
                         append("$duplicateCount duplicate(s) skipped")
@@ -194,23 +237,18 @@ fun DashboardScreen(
                 actions = {
                     FilledTonalIconButton(
                         onClick = {
-                            scope.launch {
-                                val settings = uiState.settings
-                                if (!settings.isYouTubeConnected || settings.authNeedsReauth) {
-                                    snackbarHostState.showSnackbar("Connect your YouTube channel first.")
-                                    onOpenConnect()
-                                    return@launch
-                                }
-                                val hasReady = uiState.videos.any { it.status == VideoStatus.READY }
-                                val hasPending = uiState.videos.any { it.status == VideoStatus.PENDING }
-                                if (!hasReady && hasPending) {
+                            val hasReady = uiState.videos.any { it.status == VideoStatus.READY }
+                            val hasPending = uiState.videos.any { it.status == VideoStatus.PENDING }
+                            if (!hasReady && hasPending) {
+                                scope.launch {
                                     snackbarHostState.showSnackbar("Enter metadata for pending videos before uploading.")
-                                } else if (!hasReady) {
-                                    snackbarHostState.showSnackbar("No READY videos in queue yet.")
-                                } else {
-                                    UploadShortWorker.enqueueUpload(context)
-                                    snackbarHostState.showSnackbar("Upload worker started for READY queue")
                                 }
+                            } else if (!hasReady) {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("No READY videos in queue yet.")
+                                }
+                            } else {
+                                triggerUpload(videoId = null)
                             }
                         },
                         modifier = Modifier
@@ -299,6 +337,45 @@ fun DashboardScreen(
                             contentDescription = "Manage YouTube connection",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+            }
+
+            // Wi-Fi Only Warning Banner when user is on Mobile Data with READY videos
+            if (readyCount > 0 && isBlockedByWifiOnly(context, uiState.settings.wifiOnlyUpload)) {
+                item(key = "wifi_only_warning") {
+                    StudioCard(
+                        containerColor = StudioAmberContainer,
+                        borderColor = StudioAmber.copy(alpha = 0.55f)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.WifiOff, contentDescription = null, tint = StudioAmber)
+                                Column {
+                                    Text(
+                                        text = "Paused — Waiting for Wi-Fi",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Turn off Wi-Fi Only in Settings to upload on 5G/mobile data.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            TextButton(onClick = onOpenSettings) {
+                                Text("Settings", color = StudioAmber)
+                            }
+                        }
                     }
                 }
             }
@@ -445,18 +522,24 @@ fun DashboardScreen(
                         video = video,
                         onClick = { onOpenMetadata(video.id) },
                         onDelete = { viewModel.removeVideo(video.id) },
+                        onUploadNow = { triggerUpload(videoId = video.id) },
                         onRetry = {
                             viewModel.retryVideo(video.id)
-                            scope.launch {
-                                UploadShortWorker.enqueueUpload(context, video.id)
-                                snackbarHostState.showSnackbar("Re-queued for upload")
-                            }
+                            triggerUpload(videoId = video.id)
                         }
                     )
                 }
             }
         }
     }
+}
+
+private fun isBlockedByWifiOnly(context: Context, wifiOnlyUpload: Boolean): Boolean {
+    if (!wifiOnlyUpload) return false
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+    val network = cm.activeNetwork ?: return true
+    val caps = cm.getNetworkCapabilities(network) ?: return true
+    return !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
 }
 
 @Composable
@@ -498,6 +581,7 @@ private fun VideoQueueCard(
     video: QueuedVideoEntity,
     onClick: () -> Unit,
     onDelete: () -> Unit,
+    onUploadNow: () -> Unit,
     onRetry: () -> Unit
 ) {
     val istFormatter = remember {
@@ -515,7 +599,6 @@ private fun VideoQueueCard(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 9:16 Vertical Short Preview Tile
             Box(
                 modifier = Modifier
                     .width(52.dp)
@@ -667,19 +750,38 @@ private fun VideoQueueCard(
                     }
                 }
 
-                if (video.status == VideoStatus.FAILED) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(
-                            onClick = onRetry,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("retry_button_${video.id}")
-                        ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Retry Upload")
-                        }
+                if (video.status == VideoStatus.READY) {
+                    FilledTonalButton(
+                        onClick = onUploadNow,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("upload_card_button_${video.id}")
+                    ) {
+                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Upload Now")
+                    }
+                } else if (video.status == VideoStatus.UPLOADING) {
+                    TextButton(
+                        onClick = onRetry,
+                        modifier = Modifier.testTag("resume_button_${video.id}")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Resume Upload")
+                    }
+                } else if (video.status == VideoStatus.FAILED) {
+                    FilledTonalButton(
+                        onClick = onRetry,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("retry_button_${video.id}")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Retry Upload")
                     }
                 }
             }
