@@ -8,6 +8,8 @@ data class UploadHistoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val queuedVideoId: Long,
     val youtubeVideoId: String?,
+    val instagramMediaId: String? = null,
+    val platform: String = "YOUTUBE",
     val title: String,
     val status: String,
     val publishedAt: Long?,

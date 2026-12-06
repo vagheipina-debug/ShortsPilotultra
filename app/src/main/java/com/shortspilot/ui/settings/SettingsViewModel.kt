@@ -194,6 +194,15 @@ class SettingsViewModel(
         _statusMessage.value = "Daily limit updated to $limit/day"
     }
 
+    fun setInstagramAutoCrosspost(enabled: Boolean) = viewModelScope.launch {
+        repository.setInstagramAutoCrosspost(enabled)
+        _statusMessage.value = if (enabled) {
+            "New videos will auto-select Instagram Reels"
+        } else {
+            "Instagram Reels auto-select turned off"
+        }
+    }
+
     fun clearLogs() {
         DebugLogger.clear()
         _statusMessage.value = "Debug logs cleared"

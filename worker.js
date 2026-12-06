@@ -5,6 +5,12 @@ export default {
     }
 
     const url = new URL(request.url);
+
+    // Server-side Instagram OAuth callback (keeps INSTAGRAM_APP_SECRET strictly on the server)
+    if (request.method === "GET" && url.pathname === "/instagram/callback") {
+      return handleInstagramCallback(url, env);
+    }
+
     if (request.method !== "POST" || url.pathname !== "/generate-metadata") {
       return jsonResponse({ error: "Not found" }, 404);
     }
@@ -97,10 +103,88 @@ export default {
   }
 };
 
+async function handleInstagramCallback(url, env) {
+  const state = url.searchParams.get("state") || "";
+  const oauthError = url.searchParams.get("error_description") || url.searchParams.get("error");
+  if (oauthError) {
+    return appRedirect({ error: oauthError, state });
+  }
+
+  const code = url.searchParams.get("code");
+  if (!code) {
+    return appRedirect({ error: "Missing authorization code from Instagram.", state });
+  }
+
+  if (!env.INSTAGRAM_APP_ID || !env.INSTAGRAM_APP_SECRET || !env.INSTAGRAM_REDIRECT_URI) {
+    return appRedirect({
+      error: "Worker is missing INSTAGRAM_APP_ID, INSTAGRAM_APP_SECRET, or INSTAGRAM_REDIRECT_URI.",
+      state
+    });
+  }
+
+  try {
+    // 1. Exchange authorization code for short-lived Instagram User access token
+    const form = new URLSearchParams();
+    form.set("client_id", env.INSTAGRAM_APP_ID);
+    form.set("client_secret", env.INSTAGRAM_APP_SECRET);
+    form.set("grant_type", "authorization_code");
+    form.set("redirect_uri", env.INSTAGRAM_REDIRECT_URI);
+    form.set("code", code);
+
+    const shortRes = await fetch("https://api.instagram.com/oauth/access_token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form.toString()
+    });
+    const shortData = await shortRes.json();
+    if (!shortRes.ok || !shortData.access_token) {
+      const msg = shortData.error_message || shortData.error?.message || "Instagram token exchange failed";
+      return appRedirect({ error: msg, state });
+    }
+
+    let finalToken = shortData.access_token;
+    let expiresIn = String(shortData.expires_in || 3600);
+
+    // 2. Upgrade to 60-day long-lived Instagram access token
+    const longUrl = new URL("https://graph.instagram.com/access_token");
+    longUrl.searchParams.set("grant_type", "ig_exchange_token");
+    longUrl.searchParams.set("client_secret", env.INSTAGRAM_APP_SECRET);
+    longUrl.searchParams.set("access_token", shortData.access_token);
+
+    const longRes = await fetch(longUrl.toString());
+    if (longRes.ok) {
+      const longData = await longRes.json();
+      if (longData.access_token) {
+        finalToken = longData.access_token;
+        expiresIn = String(longData.expires_in || 5184000);
+      }
+    }
+
+    return appRedirect({
+      access_token: finalToken,
+      expires_in: expiresIn,
+      state
+    });
+  } catch (err) {
+    return appRedirect({ error: err?.message || "Instagram OAuth server error", state });
+  }
+}
+
+function appRedirect(params) {
+  const hash = new URLSearchParams(params).toString();
+  return new Response(null, {
+    status: 302,
+    headers: {
+      Location: `shortspilot://instagram-auth#${hash}`,
+      "Cache-Control": "no-store"
+    }
+  });
+}
+
 function corsHeaders() {
   return {
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, X-App-Secret"
   };
 }

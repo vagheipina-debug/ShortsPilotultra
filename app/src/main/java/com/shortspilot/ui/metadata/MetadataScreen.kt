@@ -423,6 +423,59 @@ fun MetadataScreen(
                 }
             }
 
+            // Publish Destinations Card (YouTube Shorts & Instagram Reels)
+            StudioCard {
+                StudioSectionHeader(
+                    title = "Publish Destinations",
+                    subtitle = "Choose where ShortsPilot uploads this clip",
+                    icon = Icons.Rounded.Share
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FilterChip(
+                        selected = state.uploadToYouTube,
+                        onClick = { viewModel.setUploadToYouTube(!state.uploadToYouTube) },
+                        label = { Text("YouTube Shorts") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (state.uploadToYouTube) Icons.Rounded.Check else Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dest_youtube_chip")
+                    )
+                    FilterChip(
+                        selected = state.uploadToInstagram,
+                        onClick = { viewModel.setUploadToInstagram(!state.uploadToInstagram) },
+                        label = { Text("Instagram Reels") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (state.uploadToInstagram) Icons.Rounded.Check else Icons.Rounded.CameraAlt,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dest_instagram_chip")
+                    )
+                }
+                if (state.uploadToInstagram && !state.isInstagramConnected) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Connect your Instagram Creator/Business account in Settings or Studio before uploading Reels.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioAmber
+                    )
+                }
+            }
+
             state.error?.let { err ->
                 StudioCard(
                     containerColor = StudioRoseContainer,

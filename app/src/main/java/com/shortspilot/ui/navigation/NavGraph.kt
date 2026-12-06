@@ -20,6 +20,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.shortspilot.ShortsPilotApp
+import com.shortspilot.ui.connect.InstagramConnectScreen
+import com.shortspilot.ui.connect.InstagramConnectViewModel
 import com.shortspilot.ui.connect.YouTubeConnectScreen
 import com.shortspilot.ui.connect.YouTubeConnectViewModel
 import com.shortspilot.ui.dashboard.DashboardScreen
@@ -40,6 +42,7 @@ object Routes {
     const val HISTORY = "history"
     const val SETTINGS = "settings"
     const val CONNECT = "connect"
+    const val INSTAGRAM_CONNECT = "instagram_connect"
 
     fun metadata(videoId: Long) = "metadata/$videoId"
 }
@@ -96,6 +99,7 @@ fun ShortsPilotNavGraph(startDestination: String = Routes.DASHBOARD) {
                         repository = repository,
                         onOpenMetadata = { id -> navController.navigate(Routes.metadata(id)) },
                         onOpenConnect = { navController.navigate(Routes.CONNECT) },
+                        onOpenInstagramConnect = { navController.navigate(Routes.INSTAGRAM_CONNECT) },
                         onOpenSettings = { navigateTopLevel(Routes.SETTINGS) }
                     )
                 }
@@ -105,6 +109,20 @@ fun ShortsPilotNavGraph(startDestination: String = Routes.DASHBOARD) {
                         factory = YouTubeConnectViewModel.Factory(app, repository)
                     )
                     YouTubeConnectScreen(
+                        viewModel = viewModel,
+                        onBack = {
+                            if (!navController.popBackStack()) {
+                                navigateTopLevel(Routes.DASHBOARD)
+                            }
+                        }
+                    )
+                }
+
+                composable(Routes.INSTAGRAM_CONNECT) {
+                    val viewModel: InstagramConnectViewModel = viewModel(
+                        factory = InstagramConnectViewModel.Factory(app, repository)
+                    )
+                    InstagramConnectScreen(
                         viewModel = viewModel,
                         onBack = {
                             if (!navController.popBackStack()) {
@@ -148,7 +166,8 @@ fun ShortsPilotNavGraph(startDestination: String = Routes.DASHBOARD) {
                     )
                     SettingsScreen(
                         viewModel = viewModel,
-                        onOpenConnect = { navController.navigate(Routes.CONNECT) }
+                        onOpenConnect = { navController.navigate(Routes.CONNECT) },
+                        onOpenInstagramConnect = { navController.navigate(Routes.INSTAGRAM_CONNECT) }
                     )
                 }
             }

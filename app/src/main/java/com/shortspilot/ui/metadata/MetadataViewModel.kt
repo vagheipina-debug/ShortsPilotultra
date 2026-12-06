@@ -43,6 +43,10 @@ data class MetadataUiState(
     val isGenerating: Boolean = false,
     val isTrimming: Boolean = false,
     val isSaving: Boolean = false,
+    val uploadToYouTube: Boolean = true,
+    val uploadToInstagram: Boolean = false,
+    val isYouTubeConnected: Boolean = false,
+    val isInstagramConnected: Boolean = false,
     val error: String? = null,
     val infoMessage: String? = null,
     val savedSuccess: Boolean = false
@@ -87,6 +91,10 @@ class MetadataViewModel(
                         defaultTemplateDescription = settings.defaultTemplateDescription,
                         defaultTemplateHashtags = settings.defaultTemplateHashtags,
                         isCustomMetadata = video.hasCustomMetadata,
+                        uploadToYouTube = video.uploadToYouTube,
+                        uploadToInstagram = video.uploadToInstagram,
+                        isYouTubeConnected = settings.isYouTubeConnected,
+                        isInstagramConnected = settings.isInstagramConnected,
                         defaultNiche = settings.defaultNiche,
                         defaultLanguage = settings.defaultLanguage
                     )
@@ -109,6 +117,14 @@ class MetadataViewModel(
 
     fun updateHashtags(value: String) = _uiState.update {
         it.copy(hashtags = value, isCustomMetadata = true)
+    }
+
+    fun setUploadToYouTube(enabled: Boolean) = _uiState.update {
+        it.copy(uploadToYouTube = enabled, error = null)
+    }
+
+    fun setUploadToInstagram(enabled: Boolean) = _uiState.update {
+        it.copy(uploadToInstagram = enabled, error = null)
     }
 
     fun applySavedTemplate(template: MetadataTemplateEntity) {
@@ -350,8 +366,12 @@ class MetadataViewModel(
             _uiState.update { it.copy(error = "Please enter a title before saving.") }
             return
         }
+        if (!state.uploadToYouTube && !state.uploadToInstagram) {
+            _uiState.update { it.copy(error = "Select at least one destination (YouTube Shorts or Instagram Reels).") }
+            return
+        }
         val minLeadMillis = System.currentTimeMillis() + 5 * 60 * 1000L
-        if (state.isManualScheduleOverride && state.scheduledPublishAt != null && state.scheduledPublishAt < minLeadMillis) {
+        if (state.uploadToYouTube && state.isManualScheduleOverride && state.scheduledPublishAt != null && state.scheduledPublishAt < minLeadMillis) {
             _uiState.update { it.copy(error = "Selected publish time is too soon. Pick a time at least 5 minutes ahead.") }
             return
         }
@@ -366,14 +386,18 @@ class MetadataViewModel(
                 autoAssignSlot = !state.isManualScheduleOverride,
                 scheduledPublishAtOverride = state.scheduledPublishAt,
                 thumbnailUri = state.thumbnailUri,
-                isCustomMetadata = state.isCustomMetadata
+                isCustomMetadata = state.isCustomMetadata,
+                uploadToYouTube = state.uploadToYouTube,
+                uploadToInstagram = state.uploadToInstagram
             )
             DebugLogger.log(
                 "Metadata",
-                "Saved video #$videoId as READY (custom=${state.isCustomMetadata}, manualSlot=${state.isManualScheduleOverride}, hasThumb=${state.thumbnailUri != null})"
+                "Saved video #$videoId as READY (yt=${state.uploadToYouTube}, ig=${state.uploadToInstagram}, custom=${state.isCustomMetadata})"
             )
             val settings = repository.userSettings.first()
-            if (settings.isYouTubeConnected && !settings.authNeedsReauth) {
+            val ytCanUpload = state.uploadToYouTube && settings.isYouTubeConnected && !settings.authNeedsReauth
+            val igCanUpload = state.uploadToInstagram && settings.isInstagramConnected && !settings.instagramNeedsReauth
+            if (ytCanUpload || igCanUpload) {
                 com.shortspilot.worker.UploadShortWorker.enqueueUpload(
                     context = getApplication(),
                     videoId = videoId,

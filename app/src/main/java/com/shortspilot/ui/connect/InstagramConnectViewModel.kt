@@ -1,0 +1,278 @@
+package com.shortspilot.ui.connect
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.shortspilot.data.preferences.UserSettings
+import com.shortspilot.data.repository.ShortsRepository
+import com.shortspilot.util.DebugLogger
+import com.shortspilot.util.InstagramAuthHelper
+import com.shortspilot.util.InstagramCallbackParseResult
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class InstagramConnectUiState(
+    val isBusy: Boolean = false,
+    val busyMessage: String? = null,
+    val errorMessage: String? = null,
+    val successMessage: String? = null,
+    val configuredAppId: String = "",
+    val configuredRedirectUri: String = ""
+)
+
+class InstagramConnectViewModel(
+    application: Application,
+    private val repository: ShortsRepository
+) : AndroidViewModel(application) {
+
+    val settings: StateFlow<UserSettings> = repository.userSettings.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = UserSettings()
+    )
+
+    private val _uiState = MutableStateFlow(InstagramConnectUiState())
+    val uiState: StateFlow<InstagramConnectUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.userSettings.collect { s ->
+                _uiState.update {
+                    it.copy(
+                        configuredAppId = InstagramAuthHelper.getConfiguredAppId(),
+                        configuredRedirectUri = InstagramAuthHelper.getConfiguredRedirectUri(s.workerBaseUrl)
+                    )
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            InstagramAuthHelper.callbackEvents.collect { callbackUri ->
+                handleOAuthCallback(callbackUri)
+            }
+        }
+    }
+
+    fun startAuthorization(context: Context) {
+        viewModelScope.launch {
+            val currentSettings = repository.userSettings.first()
+            val appId = InstagramAuthHelper.getConfiguredAppId()
+            val redirectUri = InstagramAuthHelper.getConfiguredRedirectUri(currentSettings.workerBaseUrl)
+
+            if (appId.isBlank() || redirectUri.isBlank()) {
+                val missing = buildList {
+                    if (appId.isBlank()) add("INSTAGRAM_APP_ID")
+                    if (redirectUri.isBlank()) add("INSTAGRAM_REDIRECT_URI (or Worker Base URL)")
+                }.joinToString(" and ")
+                _uiState.update {
+                    it.copy(
+                        errorMessage = "Meta OAuth is not configured yet. Add $missing in the AI Studio Secrets panel (and deploy worker.js with INSTAGRAM_APP_SECRET) before connecting.",
+                        successMessage = null
+                    )
+                }
+                DebugLogger.log("InstagramAuth", "Blocked OAuth start: missing $missing")
+                return@launch
+            }
+
+            val state = InstagramAuthHelper.generateAndStoreOAuthState(getApplication())
+            val authorizeUrl = InstagramAuthHelper.buildAuthorizeUrl(
+                appId = appId,
+                redirectUri = redirectUri,
+                state = state
+            )
+
+            DebugLogger.log("InstagramAuth", "Launching Instagram Business OAuth in browser")
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = "Waiting for Instagram authorization…",
+                    errorMessage = null,
+                    successMessage = null
+                )
+            }
+
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(authorizeUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyMessage = null,
+                        errorMessage = "Could not open browser for Instagram login: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleOAuthCallback(uri: Uri) {
+        InstagramAuthHelper.clearPendingCallbackReplay()
+        val payload = uri.fragment ?: uri.encodedQuery
+
+        when (val parsed = InstagramAuthHelper.parseCallbackFragment(payload)) {
+            is InstagramCallbackParseResult.Error -> {
+                DebugLogger.log("InstagramAuth", "OAuth callback error: ${parsed.message}")
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyMessage = null,
+                        errorMessage = parsed.message,
+                        successMessage = null
+                    )
+                }
+            }
+            is InstagramCallbackParseResult.Success -> {
+                val stateValid = InstagramAuthHelper.verifyAndConsumeOAuthState(getApplication(), parsed.state)
+                if (!stateValid) {
+                    DebugLogger.log("InstagramAuth", "Rejected OAuth callback due to state mismatch")
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            busyMessage = null,
+                            errorMessage = "Security verification failed (OAuth state mismatch). Tap Connect Instagram to try again.",
+                            successMessage = null
+                        )
+                    }
+                    return
+                }
+
+                viewModelScope.launch {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = true,
+                            busyMessage = "Loading Instagram account profile…",
+                            errorMessage = null
+                        )
+                    }
+                    InstagramAuthHelper.saveAccessToken(getApplication(), parsed.accessToken, parsed.expiresInSeconds)
+                    val profileResult = InstagramAuthHelper.fetchProfile(parsed.accessToken)
+                    profileResult.onSuccess { profile ->
+                        repository.setConnectedInstagramAccount(
+                            userId = profile.userId,
+                            username = profile.username,
+                            displayName = profile.displayName,
+                            avatarUrl = profile.avatarUrl,
+                            accountType = profile.accountType,
+                            needsReauth = false
+                        )
+                        DebugLogger.log("InstagramAuth", "Connected Instagram @${profile.username} (${profile.accountType ?: "PRO"})")
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                busyMessage = null,
+                                errorMessage = null,
+                                successMessage = "Connected @${profile.username} for Reels publishing!"
+                            )
+                        }
+                    }.onFailure { err ->
+                        InstagramAuthHelper.clearAccessToken(getApplication())
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                busyMessage = null,
+                                errorMessage = err.message ?: "Could not load Instagram profile."
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshProfile() {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = "Refreshing Instagram profile…",
+                    errorMessage = null,
+                    successMessage = null
+                )
+            }
+            val token = InstagramAuthHelper.refreshLongLivedTokenIfNeeded(getApplication())
+            if (token.isNullOrBlank()) {
+                repository.setInstagramNeedsReauth(true)
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyMessage = null,
+                        errorMessage = "Instagram session expired. Tap Reconnect Instagram."
+                    )
+                }
+                return@launch
+            }
+            InstagramAuthHelper.fetchProfile(token).onSuccess { profile ->
+                repository.setConnectedInstagramAccount(
+                    userId = profile.userId,
+                    username = profile.username,
+                    displayName = profile.displayName,
+                    avatarUrl = profile.avatarUrl,
+                    accountType = profile.accountType,
+                    needsReauth = false
+                )
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyMessage = null,
+                        successMessage = "Instagram profile refreshed (@${profile.username})."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyMessage = null,
+                        errorMessage = err.message ?: "Failed to refresh Instagram profile."
+                    )
+                }
+            }
+        }
+    }
+
+    fun disconnectAccount() {
+        viewModelScope.launch {
+            InstagramAuthHelper.clearAccessToken(getApplication())
+            repository.setConnectedInstagramAccount(
+                userId = null,
+                username = null,
+                displayName = null,
+                avatarUrl = null,
+                accountType = null,
+                needsReauth = false
+            )
+            DebugLogger.log("InstagramAuth", "Disconnected Instagram account and cleared encrypted token")
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    busyMessage = null,
+                    errorMessage = null,
+                    successMessage = "Instagram account disconnected."
+                )
+            }
+        }
+    }
+
+    class Factory(
+        private val application: Application,
+        private val repository: ShortsRepository
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return InstagramConnectViewModel(application, repository) as T
+        }
+    }
+}

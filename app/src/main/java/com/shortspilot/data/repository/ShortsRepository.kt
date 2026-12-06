@@ -79,6 +79,9 @@ class ShortsRepository(
             null
         }
 
+        val defaultToInstagram = settings.isInstagramConnected && settings.instagramAutoCrosspost
+        val defaultToYouTube = settings.isYouTubeConnected || !defaultToInstagram
+
         val id = videoDao.insert(
             QueuedVideoEntity(
                 uri = uri,
@@ -88,6 +91,8 @@ class ShortsRepository(
                 width = width,
                 height = height,
                 totalBytes = totalBytes,
+                uploadToYouTube = defaultToYouTube,
+                uploadToInstagram = defaultToInstagram,
                 title = if (shouldAutoFill) settings.defaultTemplateTitle else null,
                 description = if (shouldAutoFill) settings.defaultTemplateDescription else null,
                 hashtags = if (shouldAutoFill) settings.defaultTemplateHashtags else null,
@@ -107,7 +112,9 @@ class ShortsRepository(
         autoAssignSlot: Boolean = true,
         scheduledPublishAtOverride: Long? = null,
         thumbnailUri: String? = null,
-        isCustomMetadata: Boolean = true
+        isCustomMetadata: Boolean = true,
+        uploadToYouTube: Boolean = true,
+        uploadToInstagram: Boolean = false
     ) {
         val video = videoDao.getById(videoId) ?: return
         val settings = prefs.settingsFlow.first()
@@ -126,6 +133,8 @@ class ShortsRepository(
                 description = description.trim(),
                 hashtags = hashtags.trim(),
                 status = VideoStatus.READY,
+                uploadToYouTube = uploadToYouTube,
+                uploadToInstagram = uploadToInstagram,
                 scheduledPublishAt = publishAt,
                 thumbnailUri = thumbnailUri,
                 hasCustomMetadata = isCustomMetadata,
@@ -303,4 +312,24 @@ class ShortsRepository(
     )
 
     suspend fun setAuthNeedsReauth(needsReauth: Boolean) = prefs.setAuthNeedsReauth(needsReauth)
+
+    suspend fun setConnectedInstagramAccount(
+        userId: String?,
+        username: String?,
+        displayName: String? = null,
+        avatarUrl: String? = null,
+        accountType: String? = null,
+        needsReauth: Boolean = false
+    ) = prefs.setConnectedInstagramAccount(
+        userId = userId,
+        username = username,
+        displayName = displayName,
+        avatarUrl = avatarUrl,
+        accountType = accountType,
+        needsReauth = needsReauth
+    )
+
+    suspend fun setInstagramNeedsReauth(needsReauth: Boolean) = prefs.setInstagramNeedsReauth(needsReauth)
+
+    suspend fun setInstagramAutoCrosspost(enabled: Boolean) = prefs.setInstagramAutoCrosspost(enabled)
 }

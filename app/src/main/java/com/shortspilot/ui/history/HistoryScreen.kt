@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shortspilot.ui.components.StudioCard
+import com.shortspilot.ui.components.StudioStatusPill
 import com.shortspilot.ui.components.VideoStatusBadge
 import com.shortspilot.ui.theme.*
 import java.time.Instant
@@ -116,7 +117,23 @@ fun HistoryScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            VideoStatusBadge(status = item.status)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                VideoStatusBadge(status = item.status)
+                                val platformLabel = when (item.platform) {
+                                    "BOTH" -> "YT + IG"
+                                    "INSTAGRAM" -> "INSTAGRAM"
+                                    else -> "YOUTUBE"
+                                }
+                                StudioStatusPill(
+                                    label = platformLabel,
+                                    textColor = if (item.platform == "YOUTUBE") StudioTertiary else StudioSecondary,
+                                    backgroundColor = if (item.platform == "YOUTUBE") StudioTertiaryContainer else StudioSecondaryContainer,
+                                    leadingDot = false
+                                )
+                            }
                             Text(
                                 text = istFormatter.format(Instant.ofEpochMilli(item.createdAt)),
                                 style = MaterialTheme.typography.labelSmall.copy(
@@ -145,6 +162,22 @@ fun HistoryScreen(
                                         fontFamily = JetBrainsMonoFontFamily
                                     ),
                                     color = StudioTertiary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        item.instagramMediaId?.let { igId ->
+                            Spacer(Modifier.height(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh
+                            ) {
+                                Text(
+                                    text = "Instagram Reel ID: $igId",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFontFamily
+                                    ),
+                                    color = StudioSecondary,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }

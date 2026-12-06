@@ -24,6 +24,13 @@ data class UserSettings(
     val connectedChannelAvatarUrl: String? = null,
     val connectedChannelId: String? = null,
     val authNeedsReauth: Boolean = false,
+    val instagramUserId: String? = null,
+    val instagramUsername: String? = null,
+    val instagramDisplayName: String? = null,
+    val instagramAvatarUrl: String? = null,
+    val instagramAccountType: String? = null,
+    val instagramNeedsReauth: Boolean = false,
+    val instagramAutoCrosspost: Boolean = true,
     val wifiOnlyUpload: Boolean = false,
     val autoScheduleEnabled: Boolean = true,
     val dailyUploadLimit: Int = 3,
@@ -31,6 +38,9 @@ data class UserSettings(
 ) {
     val isYouTubeConnected: Boolean
         get() = !connectedChannelName.isNullOrBlank() || !connectedEmail.isNullOrBlank()
+
+    val isInstagramConnected: Boolean
+        get() = !instagramUserId.isNullOrBlank() && !instagramUsername.isNullOrBlank()
 }
 
 class AppPreferences(private val context: Context) {
@@ -50,6 +60,13 @@ class AppPreferences(private val context: Context) {
         val CONNECTED_CHANNEL_AVATAR_URL = stringPreferencesKey("connected_channel_avatar_url")
         val CONNECTED_CHANNEL_ID = stringPreferencesKey("connected_channel_id")
         val AUTH_NEEDS_REAUTH = booleanPreferencesKey("auth_needs_reauth")
+        val INSTAGRAM_USER_ID = stringPreferencesKey("instagram_user_id")
+        val INSTAGRAM_USERNAME = stringPreferencesKey("instagram_username")
+        val INSTAGRAM_DISPLAY_NAME = stringPreferencesKey("instagram_display_name")
+        val INSTAGRAM_AVATAR_URL = stringPreferencesKey("instagram_avatar_url")
+        val INSTAGRAM_ACCOUNT_TYPE = stringPreferencesKey("instagram_account_type")
+        val INSTAGRAM_NEEDS_REAUTH = booleanPreferencesKey("instagram_needs_reauth")
+        val INSTAGRAM_AUTO_CROSSPOST = booleanPreferencesKey("instagram_auto_crosspost")
         val WIFI_ONLY_UPLOAD = booleanPreferencesKey("wifi_only_upload")
         val AUTO_SCHEDULE_ENABLED = booleanPreferencesKey("auto_schedule_enabled")
         val DAILY_UPLOAD_LIMIT = intPreferencesKey("daily_upload_limit")
@@ -72,6 +89,13 @@ class AppPreferences(private val context: Context) {
             connectedChannelAvatarUrl = prefs[Keys.CONNECTED_CHANNEL_AVATAR_URL],
             connectedChannelId = prefs[Keys.CONNECTED_CHANNEL_ID],
             authNeedsReauth = prefs[Keys.AUTH_NEEDS_REAUTH] ?: false,
+            instagramUserId = prefs[Keys.INSTAGRAM_USER_ID],
+            instagramUsername = prefs[Keys.INSTAGRAM_USERNAME],
+            instagramDisplayName = prefs[Keys.INSTAGRAM_DISPLAY_NAME],
+            instagramAvatarUrl = prefs[Keys.INSTAGRAM_AVATAR_URL],
+            instagramAccountType = prefs[Keys.INSTAGRAM_ACCOUNT_TYPE],
+            instagramNeedsReauth = prefs[Keys.INSTAGRAM_NEEDS_REAUTH] ?: false,
+            instagramAutoCrosspost = prefs[Keys.INSTAGRAM_AUTO_CROSSPOST] ?: true,
             wifiOnlyUpload = prefs[Keys.WIFI_ONLY_UPLOAD] ?: false,
             autoScheduleEnabled = prefs[Keys.AUTO_SCHEDULE_ENABLED] ?: true,
             dailyUploadLimit = prefs[Keys.DAILY_UPLOAD_LIMIT] ?: 3,
@@ -132,6 +156,33 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setAuthNeedsReauth(needsReauth: Boolean) {
         context.dataStore.edit { it[Keys.AUTH_NEEDS_REAUTH] = needsReauth }
+    }
+
+    suspend fun setConnectedInstagramAccount(
+        userId: String?,
+        username: String?,
+        displayName: String? = null,
+        avatarUrl: String? = null,
+        accountType: String? = null,
+        needsReauth: Boolean = false
+    ) {
+        val safeAvatar = avatarUrl?.takeIf { it.startsWith("https://") }
+        context.dataStore.edit { prefs ->
+            if (!userId.isNullOrBlank()) prefs[Keys.INSTAGRAM_USER_ID] = userId else prefs.remove(Keys.INSTAGRAM_USER_ID)
+            if (!username.isNullOrBlank()) prefs[Keys.INSTAGRAM_USERNAME] = username else prefs.remove(Keys.INSTAGRAM_USERNAME)
+            if (!displayName.isNullOrBlank()) prefs[Keys.INSTAGRAM_DISPLAY_NAME] = displayName else prefs.remove(Keys.INSTAGRAM_DISPLAY_NAME)
+            if (!safeAvatar.isNullOrBlank()) prefs[Keys.INSTAGRAM_AVATAR_URL] = safeAvatar else prefs.remove(Keys.INSTAGRAM_AVATAR_URL)
+            if (!accountType.isNullOrBlank()) prefs[Keys.INSTAGRAM_ACCOUNT_TYPE] = accountType else prefs.remove(Keys.INSTAGRAM_ACCOUNT_TYPE)
+            prefs[Keys.INSTAGRAM_NEEDS_REAUTH] = needsReauth
+        }
+    }
+
+    suspend fun setInstagramNeedsReauth(needsReauth: Boolean) {
+        context.dataStore.edit { it[Keys.INSTAGRAM_NEEDS_REAUTH] = needsReauth }
+    }
+
+    suspend fun setInstagramAutoCrosspost(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.INSTAGRAM_AUTO_CROSSPOST] = enabled }
     }
 
     suspend fun setWifiOnlyUpload(enabled: Boolean) {

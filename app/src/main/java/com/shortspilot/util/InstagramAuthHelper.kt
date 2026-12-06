@@ -1,0 +1,305 @@
+package com.shortspilot.util
+
+import android.content.Context
+import android.net.Uri
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import com.google.gson.Gson
+import com.google.gson.JsonObject
+import com.shortspilot.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+data class InstagramProfileInfo(
+    val userId: String,
+    val username: String,
+    val displayName: String?,
+    val avatarUrl: String?,
+    val accountType: String?
+)
+
+sealed class InstagramCallbackParseResult {
+    data class Success(val accessToken: String, val expiresInSeconds: Long, val state: String) : InstagramCallbackParseResult()
+    data class Error(val message: String) : InstagramCallbackParseResult()
+}
+
+object InstagramAuthHelper {
+
+    const val CALLBACK_DEEP_LINK = "shortspilot://instagram-auth"
+    const val REQUIRED_SCOPES = "instagram_business_basic,instagram_business_content_publish"
+
+    private const val PREFS_NAME = "shortspilot_ig_vault"
+    private const val KEY_ENCRYPTED_TOKEN = "enc_token"
+    private const val KEY_EXPIRES_AT_MS = "expires_at_ms"
+    private const val KEY_PENDING_STATE = "pending_oauth_state"
+    private const val KEYSTORE_ALIAS = "shortspilot_ig_token_aes"
+
+    private val gson = Gson()
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    private val _callbackEvents = MutableSharedFlow<Uri>(replay = 1, extraBufferCapacity = 2)
+    val callbackEvents: SharedFlow<Uri> = _callbackEvents.asSharedFlow()
+
+    fun deliverCallbackUri(uri: Uri) {
+        if (uri.scheme == "shortspilot" && uri.host == "instagram-auth") {
+            _callbackEvents.tryEmit(uri)
+        }
+    }
+
+    fun clearPendingCallbackReplay() {
+        _callbackEvents.resetReplayCache()
+    }
+
+    fun getConfiguredAppId(): String {
+        val raw = BuildConfig.INSTAGRAM_APP_ID.trim()
+        return if (raw.isBlank() || raw.startsWith("YOUR_")) "" else raw
+    }
+
+    fun getConfiguredRedirectUri(workerBaseUrl: String = ""): String {
+        val raw = BuildConfig.INSTAGRAM_REDIRECT_URI.trim()
+        if (raw.startsWith("https://") && !raw.contains("YOUR_")) {
+            return raw
+        }
+        val cleanWorker = workerBaseUrl.trim().trimEnd('/')
+        if (cleanWorker.startsWith("https://")) {
+            return "$cleanWorker/instagram/callback"
+        }
+        return ""
+    }
+
+    fun generateAndStoreOAuthState(context: Context): String {
+        val bytes = ByteArray(24)
+        SecureRandom().nextBytes(bytes)
+        val state = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PENDING_STATE, state)
+            .apply()
+        return state
+    }
+
+    fun verifyAndConsumeOAuthState(context: Context, returnedState: String): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val expected = prefs.getString(KEY_PENDING_STATE, null)
+        prefs.edit().remove(KEY_PENDING_STATE).apply()
+        return !expected.isNullOrBlank() && expected == returnedState
+    }
+
+    fun buildAuthorizeUrl(appId: String, redirectUri: String, state: String): String {
+        val encRedirect = URLEncoder.encode(redirectUri, "UTF-8")
+        val encScope = URLEncoder.encode(REQUIRED_SCOPES, "UTF-8")
+        val encState = URLEncoder.encode(state, "UTF-8")
+        return "https://www.instagram.com/oauth/authorize" +
+            "?enable_fb_login=0" +
+            "&force_authentication=1" +
+            "&client_id=${URLEncoder.encode(appId, "UTF-8")}" +
+            "&redirect_uri=$encRedirect" +
+            "&response_type=code" +
+            "&scope=$encScope" +
+            "&state=$encState"
+    }
+
+    internal fun parseCallbackFragment(fragmentOrQuery: String?): InstagramCallbackParseResult {
+        if (fragmentOrQuery.isNullOrBlank()) {
+            return InstagramCallbackParseResult.Error("Instagram authorization returned an empty response.")
+        }
+        val params = mutableMapOf<String, String>()
+        fragmentOrQuery.split('&').forEach { pair ->
+            val idx = pair.indexOf('=')
+            if (idx > 0) {
+                val key = URLDecoder.decode(pair.substring(0, idx), "UTF-8")
+                val value = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                params[key] = value
+            }
+        }
+        val error = params["error"] ?: params["error_description"]
+        if (!error.isNullOrBlank()) {
+            return InstagramCallbackParseResult.Error(error)
+        }
+        val token = params["access_token"]
+        val state = params["state"].orEmpty()
+        if (token.isNullOrBlank()) {
+            return InstagramCallbackParseResult.Error("No Instagram access token was returned.")
+        }
+        val expiresIn = params["expires_in"]?.toLongOrNull()?.coerceAtLeast(300L) ?: 5_184_000L
+        return InstagramCallbackParseResult.Success(
+            accessToken = token,
+            expiresInSeconds = expiresIn,
+            state = state
+        )
+    }
+
+    fun saveAccessToken(context: Context, accessToken: String, expiresInSeconds: Long) {
+        val encrypted = encryptToken(accessToken)
+        val expiresAtMs = System.currentTimeMillis() + (expiresInSeconds * 1000L)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ENCRYPTED_TOKEN, encrypted)
+            .putLong(KEY_EXPIRES_AT_MS, expiresAtMs)
+            .apply()
+    }
+
+    fun getAccessToken(context: Context): String? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val encrypted = prefs.getString(KEY_ENCRYPTED_TOKEN, null) ?: return null
+        val expiresAtMs = prefs.getLong(KEY_EXPIRES_AT_MS, 0L)
+        if (expiresAtMs > 0L && System.currentTimeMillis() >= expiresAtMs) {
+            return null
+        }
+        return decryptToken(encrypted)
+    }
+
+    fun clearAccessToken(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_ENCRYPTED_TOKEN)
+            .remove(KEY_EXPIRES_AT_MS)
+            .remove(KEY_PENDING_STATE)
+            .apply()
+    }
+
+    suspend fun fetchProfile(accessToken: String): Result<InstagramProfileInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val request = Request.Builder()
+                .url("https://graph.instagram.com/v22.0/me?fields=user_id,id,username,name,profile_picture_url,account_type")
+                .header("Authorization", "Bearer $accessToken")
+                .get()
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                DebugLogger.log("InstagramAuth", "GET /v22.0/me -> HTTP ${response.code}")
+                if (response.code == 401 || response.code == 403) {
+                    throw IllegalStateException("Instagram authorization expired or denied (HTTP ${response.code}). Reconnect your account.")
+                }
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("Could not load Instagram profile (HTTP ${response.code}): ${extractGraphError(body)}")
+                }
+                val root = gson.fromJson(body, JsonObject::class.java)
+                    ?: throw IllegalStateException("Invalid Instagram profile response.")
+                val userId = root.get("user_id")?.asString?.takeIf { it.isNotBlank() }
+                    ?: root.get("id")?.asString?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("Instagram user ID missing. Ensure this is a Creator or Business account.")
+                val username = root.get("username")?.asString?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("Instagram username missing from profile response.")
+                val displayName = root.get("name")?.asString?.takeIf { it.isNotBlank() }
+                val avatarUrl = root.get("profile_picture_url")?.asString?.takeIf { it.startsWith("https://") }
+                val accountType = root.get("account_type")?.asString?.takeIf { it.isNotBlank() }
+
+                InstagramProfileInfo(
+                    userId = userId,
+                    username = username,
+                    displayName = displayName,
+                    avatarUrl = avatarUrl,
+                    accountType = accountType
+                )
+            }
+        }
+    }
+
+    suspend fun refreshLongLivedTokenIfNeeded(context: Context): String? = withContext(Dispatchers.IO) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val currentToken = getAccessToken(context) ?: return@withContext null
+        val expiresAtMs = prefs.getLong(KEY_EXPIRES_AT_MS, 0L)
+        val remainingMs = expiresAtMs - System.currentTimeMillis()
+        // Refresh automatically when fewer than 7 days remain
+        if (remainingMs > 7L * 24 * 60 * 60 * 1000L) {
+            return@withContext currentToken
+        }
+
+        val url = "https://graph.instagram.com/refresh_access_token" +
+            "?grant_type=ig_refresh_token&access_token=${URLEncoder.encode(currentToken, "UTF-8")}"
+        val refreshed = runCatching {
+            httpClient.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val json = gson.fromJson(response.body?.string().orEmpty(), JsonObject::class.java)
+                val newToken = json?.get("access_token")?.asString?.takeIf { it.isNotBlank() }
+                val newExpires = json?.get("expires_in")?.asLong ?: 5_184_000L
+                if (newToken != null) {
+                    saveAccessToken(context, newToken, newExpires)
+                    DebugLogger.log("InstagramAuth", "Refreshed long-lived Instagram token")
+                    newToken
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+        refreshed ?: currentToken
+    }
+
+    private fun extractGraphError(raw: String): String {
+        val msg = runCatching {
+            gson.fromJson(raw, JsonObject::class.java)
+                ?.getAsJsonObject("error")
+                ?.get("message")?.asString
+        }.getOrNull()
+        return msg?.takeIf { it.isNotBlank() } ?: raw.take(160)
+    }
+
+    private fun getOrCreateKeystoreSecretKey(): SecretKey? = runCatching {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey) ?: run {
+            val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            val spec = KeyGenParameterSpec.Builder(
+                KEYSTORE_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            keyGen.init(spec)
+            keyGen.generateKey()
+        }
+    }.getOrNull()
+
+    private fun encryptToken(plainToken: String): String {
+        val key = getOrCreateKeystoreSecretKey()
+            ?: return "plain:${Base64.encodeToString(plainToken.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)}"
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(plainToken.toByteArray(StandardCharsets.UTF_8))
+        val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
+        val ctB64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP)
+        return "gcm:$ivB64:$ctB64"
+    }
+
+    private fun decryptToken(stored: String): String? = runCatching {
+        when {
+            stored.startsWith("gcm:") -> {
+                val parts = stored.split(':')
+                if (parts.size != 3) return null
+                val key = getOrCreateKeystoreSecretKey() ?: return null
+                val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+                val ciphertext = Base64.decode(parts[2], Base64.NO_WRAP)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+                String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
+            }
+            stored.startsWith("plain:") -> {
+                String(Base64.decode(stored.removePrefix("plain:"), Base64.NO_WRAP), StandardCharsets.UTF_8)
+            }
+            else -> null
+        }
+    }.getOrNull()
+}

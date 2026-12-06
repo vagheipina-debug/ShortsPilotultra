@@ -37,7 +37,8 @@ private val LANGUAGE_OPTIONS = listOf("English", "Hindi", "Gujarati", "Hinglish"
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
-    onOpenConnect: () -> Unit
+    onOpenConnect: () -> Unit,
+    onOpenInstagramConnect: () -> Unit
 ) {
     val settings by viewModel.settings.collectAsState()
     val logs by viewModel.logs.collectAsState()
@@ -160,6 +161,79 @@ fun SettingsScreen(
                             settings.authNeedsReauth -> StudioAmberContainer
                             settings.isYouTubeConnected -> StudioEmeraldContainer
                             else -> MaterialTheme.colorScheme.primaryContainer
+                        },
+                        leadingDot = false
+                    )
+                }
+            }
+
+            // 1b. Instagram Account Connection Card (mirrors YouTube Channel)
+            StudioCard(
+                onClick = onOpenInstagramConnect,
+                borderColor = when {
+                    settings.instagramNeedsReauth -> StudioAmber.copy(alpha = 0.6f)
+                    settings.isInstagramConnected -> StudioEmerald.copy(alpha = 0.45f)
+                    else -> StudioSecondary.copy(alpha = 0.45f)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_instagram_connect_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ChannelAvatar(
+                        avatarUrl = settings.instagramAvatarUrl,
+                        channelName = settings.instagramUsername ?: "IG",
+                        size = 50.dp,
+                        borderColor = when {
+                            settings.instagramNeedsReauth -> StudioAmber
+                            settings.isInstagramConnected -> StudioEmerald
+                            else -> StudioSecondary
+                        }
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "Instagram Account",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = settings.instagramUsername?.let { "@$it" } ?: "Connect Instagram Account",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = when {
+                                settings.instagramNeedsReauth -> "Session expired — tap to reconnect"
+                                settings.isInstagramConnected -> settings.instagramAccountType ?: "Linked for Instagram Reels"
+                                else -> "Link Creator/Business account for Reels publishing"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (settings.instagramNeedsReauth) StudioAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    StudioStatusPill(
+                        label = when {
+                            settings.instagramNeedsReauth -> "REAUTH"
+                            settings.isInstagramConnected -> "LINKED"
+                            else -> "SETUP"
+                        },
+                        textColor = when {
+                            settings.instagramNeedsReauth -> StudioAmber
+                            settings.isInstagramConnected -> StudioEmerald
+                            else -> StudioSecondary
+                        },
+                        backgroundColor = when {
+                            settings.instagramNeedsReauth -> StudioAmberContainer
+                            settings.isInstagramConnected -> StudioEmeraldContainer
+                            else -> StudioSecondaryContainer
                         },
                         leadingDot = false
                     )
@@ -436,10 +510,21 @@ fun SettingsScreen(
                 )
                 SettingsSwitchRow(
                     title = "Auto-Schedule Next IST Slot",
-                    subtitle = "Automatically picks the next open 3/day IST publish time",
+                    subtitle = "Automatically picks the next open IST publish time",
                     checked = settings.autoScheduleEnabled,
                     onCheckedChange = viewModel::setAutoSchedule,
                     testTag = "auto_schedule_switch"
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
+                SettingsSwitchRow(
+                    title = "Auto-Select Instagram Reels",
+                    subtitle = "Automatically include Instagram Reels when adding new videos",
+                    checked = settings.instagramAutoCrosspost,
+                    onCheckedChange = viewModel::setInstagramAutoCrosspost,
+                    testTag = "instagram_crosspost_switch"
                 )
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 10.dp),

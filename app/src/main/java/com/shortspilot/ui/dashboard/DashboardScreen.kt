@@ -71,6 +71,7 @@ fun DashboardScreen(
     repository: ShortsRepository,
     onOpenMetadata: (Long) -> Unit,
     onOpenConnect: () -> Unit,
+    onOpenInstagramConnect: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -87,8 +88,25 @@ fun DashboardScreen(
     fun triggerUpload(videoId: Long? = null) {
         scope.launch {
             val settings = uiState.settings
-            if (!settings.isYouTubeConnected || settings.authNeedsReauth) {
+            val targetVideo = videoId?.let { id -> uiState.videos.firstOrNull { it.id == id } }
+            val needsYt = targetVideo?.uploadToYouTube ?: (!settings.isInstagramConnected || settings.isYouTubeConnected)
+            val needsIg = targetVideo?.uploadToInstagram ?: false
+
+            val ytReady = settings.isYouTubeConnected && !settings.authNeedsReauth
+            val igReady = settings.isInstagramConnected && !settings.instagramNeedsReauth
+
+            if (needsYt && !ytReady && (!needsIg || !igReady)) {
                 snackbarHostState.showSnackbar("Connect your YouTube channel first.")
+                onOpenConnect()
+                return@launch
+            }
+            if (needsIg && !igReady && (!needsYt || !ytReady)) {
+                snackbarHostState.showSnackbar("Connect your Instagram account first.")
+                onOpenInstagramConnect()
+                return@launch
+            }
+            if (!ytReady && !igReady) {
+                snackbarHostState.showSnackbar("Connect YouTube or Instagram first.")
                 onOpenConnect()
                 return@launch
             }
@@ -108,7 +126,7 @@ fun DashboardScreen(
             }
             UploadShortWorker.enqueueUpload(context, videoId = videoId, replaceExisting = true)
             snackbarHostState.showSnackbar(
-                if (videoId != null) "Starting upload to YouTube…" else "Uploading READY queue to YouTube…"
+                if (videoId != null) "Starting upload…" else "Uploading READY queue…"
             )
         }
     }
@@ -178,7 +196,9 @@ fun DashboardScreen(
                 isImportingVideos = false
             }
 
-            if (autoFilledCount > 0 && uiState.settings.isYouTubeConnected && !uiState.settings.authNeedsReauth) {
+            val anyConnected = (uiState.settings.isYouTubeConnected && !uiState.settings.authNeedsReauth) ||
+                (uiState.settings.isInstagramConnected && !uiState.settings.instagramNeedsReauth)
+            if (autoFilledCount > 0 && anyConnected) {
                 UploadShortWorker.enqueueUpload(context, replaceExisting = false)
             }
 
@@ -366,6 +386,65 @@ fun DashboardScreen(
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = "Manage YouTube connection",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Instagram Account Hero Pill Card (mirrors YouTube Channel connection)
+            item(key = "instagram_banner") {
+                val settings = uiState.settings
+                StudioCard(
+                    onClick = onOpenInstagramConnect,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    borderColor = when {
+                        settings.instagramNeedsReauth -> StudioAmber.copy(alpha = 0.6f)
+                        settings.isInstagramConnected -> StudioEmerald.copy(alpha = 0.4f)
+                        else -> StudioSecondary.copy(alpha = 0.4f)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_instagram_card")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        ChannelAvatar(
+                            avatarUrl = settings.instagramAvatarUrl,
+                            channelName = settings.instagramUsername ?: "IG",
+                            size = 46.dp,
+                            borderColor = when {
+                                settings.instagramNeedsReauth -> StudioAmber
+                                settings.isInstagramConnected -> StudioEmerald
+                                else -> StudioSecondary
+                            }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = settings.instagramUsername?.let { "@$it" } ?: "Connect Instagram Account",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = when {
+                                    settings.instagramNeedsReauth -> "Instagram session expired — tap to reconnect"
+                                    settings.isInstagramConnected -> "Instagram Reels linked • ${settings.instagramAccountType ?: "Professional"}"
+                                    else -> "Tap to link Instagram Creator/Business for Reels"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (settings.instagramNeedsReauth) StudioAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Manage Instagram connection",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -709,6 +788,11 @@ private fun VideoQueueCard(
                 val metaLine = buildString {
                     append(VideoUriHelper.formatDuration(video.durationMs))
                     if (video.width > 0 && video.height > 0) append(" • ${video.width}×${video.height}")
+                    val platforms = buildList {
+                        if (video.uploadToYouTube) add("YT")
+                        if (video.uploadToInstagram) add("IG")
+                    }
+                    if (platforms.isNotEmpty()) append(" • ${platforms.joinToString("+")}")
                     if (video.hasCustomMetadata) append(" • Edited")
                     if (!video.thumbnailUri.isNullOrBlank()) append(" • Thumb")
                 }
