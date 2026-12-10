@@ -50,8 +50,11 @@ class InstagramConnectViewModel(
             repository.userSettings.collect { s ->
                 _uiState.update {
                     it.copy(
-                        configuredAppId = InstagramAuthHelper.getConfiguredAppId(),
-                        configuredRedirectUri = InstagramAuthHelper.getConfiguredRedirectUri(s.workerBaseUrl)
+                        configuredAppId = InstagramAuthHelper.getConfiguredAppId(s.instagramAppId),
+                        configuredRedirectUri = InstagramAuthHelper.getConfiguredRedirectUri(
+                            savedRedirectUri = s.instagramRedirectUri,
+                            workerBaseUrl = s.workerBaseUrl
+                        )
                     )
                 }
             }
@@ -64,20 +67,59 @@ class InstagramConnectViewModel(
         }
     }
 
+    fun saveOAuthConfig(rawAppId: String, rawRedirectUri: String) {
+        val cleanAppId = rawAppId.trim()
+        if (cleanAppId.isBlank() || !cleanAppId.all { it.isDigit() }) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = "Enter a valid numeric Instagram App ID (from Instagram -> API setup with Instagram login).",
+                    successMessage = null
+                )
+            }
+            return
+        }
+        val normalizedRedirect = InstagramAuthHelper.normalizeRedirectUri(rawRedirectUri)
+        if (normalizedRedirect.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = "Enter a valid HTTPS Cloudflare Worker URL (e.g. https://your-worker.workers.dev/instagram/callback).",
+                    successMessage = null
+                )
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            repository.setInstagramOAuthConfig(cleanAppId, normalizedRedirect)
+            DebugLogger.log("InstagramAuth", "Saved public Instagram App ID and redirect URI")
+            _uiState.update {
+                it.copy(
+                    configuredAppId = cleanAppId,
+                    configuredRedirectUri = normalizedRedirect,
+                    errorMessage = null,
+                    successMessage = "Saved Instagram OAuth setup. Copy the Redirect URI into Meta Console, then tap Connect."
+                )
+            }
+        }
+    }
+
     fun startAuthorization(context: Context) {
         viewModelScope.launch {
             val currentSettings = repository.userSettings.first()
-            val appId = InstagramAuthHelper.getConfiguredAppId()
-            val redirectUri = InstagramAuthHelper.getConfiguredRedirectUri(currentSettings.workerBaseUrl)
+            val appId = InstagramAuthHelper.getConfiguredAppId(currentSettings.instagramAppId)
+            val redirectUri = InstagramAuthHelper.getConfiguredRedirectUri(
+                savedRedirectUri = currentSettings.instagramRedirectUri,
+                workerBaseUrl = currentSettings.workerBaseUrl
+            )
 
             if (appId.isBlank() || redirectUri.isBlank()) {
                 val missing = buildList {
-                    if (appId.isBlank()) add("INSTAGRAM_APP_ID")
-                    if (redirectUri.isBlank()) add("INSTAGRAM_REDIRECT_URI (or Worker Base URL)")
+                    if (appId.isBlank()) add("Instagram App ID")
+                    if (redirectUri.isBlank()) add("Worker / Redirect URL")
                 }.joinToString(" and ")
                 _uiState.update {
                     it.copy(
-                        errorMessage = "Meta OAuth is not configured yet. Add $missing in the AI Studio Secrets panel (and deploy worker.js with INSTAGRAM_APP_SECRET) before connecting.",
+                        errorMessage = "Enter and save your $missing below before tapping Connect Instagram Account.",
                         successMessage = null
                     )
                 }

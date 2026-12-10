@@ -80,4 +80,19 @@ class InstagramIntegrationTest {
         )
         assertTrue(hugeCaption.length <= 2_200)
     }
+
+    @Test
+    fun normalizeRedirectUri_appendsCallbackPathAndRejectsNonHttps() {
+        assertEquals(
+            "https://my-worker.workers.dev/instagram/callback",
+            InstagramAuthHelper.normalizeRedirectUri("https://my-worker.workers.dev/")
+        )
+        assertEquals(
+            "https://my-worker.workers.dev/instagram/callback",
+            InstagramAuthHelper.normalizeRedirectUri("https://my-worker.workers.dev/instagram/callback")
+        )
+        assertEquals("", InstagramAuthHelper.normalizeRedirectUri("http://my-worker.workers.dev"))
+        assertEquals("", InstagramAuthHelper.normalizeRedirectUri("javascript:alert(1)"))
+        assertEquals("", InstagramAuthHelper.normalizeRedirectUri("YOUR_INSTAGRAM_REDIRECT_URI"))
+    }
 }

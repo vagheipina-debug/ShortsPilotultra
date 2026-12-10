@@ -31,6 +31,8 @@ data class UserSettings(
     val instagramAccountType: String? = null,
     val instagramNeedsReauth: Boolean = false,
     val instagramAutoCrosspost: Boolean = true,
+    val instagramAppId: String = "",
+    val instagramRedirectUri: String = "",
     val wifiOnlyUpload: Boolean = false,
     val autoScheduleEnabled: Boolean = true,
     val dailyUploadLimit: Int = 3,
@@ -67,6 +69,8 @@ class AppPreferences(private val context: Context) {
         val INSTAGRAM_ACCOUNT_TYPE = stringPreferencesKey("instagram_account_type")
         val INSTAGRAM_NEEDS_REAUTH = booleanPreferencesKey("instagram_needs_reauth")
         val INSTAGRAM_AUTO_CROSSPOST = booleanPreferencesKey("instagram_auto_crosspost")
+        val INSTAGRAM_APP_ID = stringPreferencesKey("instagram_app_id")
+        val INSTAGRAM_REDIRECT_URI = stringPreferencesKey("instagram_redirect_uri")
         val WIFI_ONLY_UPLOAD = booleanPreferencesKey("wifi_only_upload")
         val AUTO_SCHEDULE_ENABLED = booleanPreferencesKey("auto_schedule_enabled")
         val DAILY_UPLOAD_LIMIT = intPreferencesKey("daily_upload_limit")
@@ -96,6 +100,8 @@ class AppPreferences(private val context: Context) {
             instagramAccountType = prefs[Keys.INSTAGRAM_ACCOUNT_TYPE],
             instagramNeedsReauth = prefs[Keys.INSTAGRAM_NEEDS_REAUTH] ?: false,
             instagramAutoCrosspost = prefs[Keys.INSTAGRAM_AUTO_CROSSPOST] ?: true,
+            instagramAppId = prefs[Keys.INSTAGRAM_APP_ID] ?: "",
+            instagramRedirectUri = prefs[Keys.INSTAGRAM_REDIRECT_URI] ?: "",
             wifiOnlyUpload = prefs[Keys.WIFI_ONLY_UPLOAD] ?: false,
             autoScheduleEnabled = prefs[Keys.AUTO_SCHEDULE_ENABLED] ?: true,
             dailyUploadLimit = prefs[Keys.DAILY_UPLOAD_LIMIT] ?: 3,
@@ -183,6 +189,13 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setInstagramAutoCrosspost(enabled: Boolean) {
         context.dataStore.edit { it[Keys.INSTAGRAM_AUTO_CROSSPOST] = enabled }
+    }
+
+    suspend fun setInstagramOAuthConfig(appId: String, redirectUri: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.INSTAGRAM_APP_ID] = appId.trim()
+            prefs[Keys.INSTAGRAM_REDIRECT_URI] = redirectUri.trim()
+        }
     }
 
     suspend fun setWifiOnlyUpload(enabled: Boolean) {

@@ -332,4 +332,7 @@ class ShortsRepository(
     suspend fun setInstagramNeedsReauth(needsReauth: Boolean) = prefs.setInstagramNeedsReauth(needsReauth)
 
     suspend fun setInstagramAutoCrosspost(enabled: Boolean) = prefs.setInstagramAutoCrosspost(enabled)
+
+    suspend fun setInstagramOAuthConfig(appId: String, redirectUri: String) =
+        prefs.setInstagramOAuthConfig(appId, redirectUri)
 }

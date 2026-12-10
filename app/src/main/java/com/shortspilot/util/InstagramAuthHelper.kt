@@ -69,21 +69,32 @@ object InstagramAuthHelper {
         _callbackEvents.resetReplayCache()
     }
 
-    fun getConfiguredAppId(): String {
+    fun getConfiguredAppId(savedAppId: String = ""): String {
+        val local = savedAppId.trim()
+        if (local.isNotBlank() && !local.startsWith("YOUR_")) return local
         val raw = BuildConfig.INSTAGRAM_APP_ID.trim()
         return if (raw.isBlank() || raw.startsWith("YOUR_")) "" else raw
     }
 
-    fun getConfiguredRedirectUri(workerBaseUrl: String = ""): String {
-        val raw = BuildConfig.INSTAGRAM_REDIRECT_URI.trim()
-        if (raw.startsWith("https://") && !raw.contains("YOUR_")) {
-            return raw
+    fun getConfiguredRedirectUri(savedRedirectUri: String = "", workerBaseUrl: String = ""): String {
+        val local = normalizeRedirectUri(savedRedirectUri)
+        if (local.isNotBlank()) return local
+        val fromBuild = normalizeRedirectUri(BuildConfig.INSTAGRAM_REDIRECT_URI)
+        if (fromBuild.isNotBlank()) return fromBuild
+        return normalizeRedirectUri(workerBaseUrl)
+    }
+
+    internal fun normalizeRedirectUri(rawInput: String): String {
+        val trimmed = rawInput.trim().trimEnd('/')
+        if (trimmed.isBlank() || trimmed.contains("YOUR_")) return ""
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return ""
+        val afterScheme = trimmed.substringAfter("://")
+        if (afterScheme.isBlank() || afterScheme.startsWith("/") || afterScheme.contains(" ")) return ""
+        return if (!afterScheme.contains('/')) {
+            "$trimmed/instagram/callback"
+        } else {
+            trimmed
         }
-        val cleanWorker = workerBaseUrl.trim().trimEnd('/')
-        if (cleanWorker.startsWith("https://")) {
-            return "$cleanWorker/instagram/callback"
-        }
-        return ""
     }
 
     fun generateAndStoreOAuthState(context: Context): String {

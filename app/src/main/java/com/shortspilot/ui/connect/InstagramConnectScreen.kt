@@ -43,6 +43,8 @@ fun InstagramConnectScreen(
 
     var showDisconnectDialog by remember { mutableStateOf(false) }
     var showMetaChecklist by remember { mutableStateOf(true) }
+    var appIdInput by remember(uiState.configuredAppId) { mutableStateOf(uiState.configuredAppId) }
+    var redirectUriInput by remember(uiState.configuredRedirectUri) { mutableStateOf(uiState.configuredRedirectUri) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -302,14 +304,80 @@ fun InstagramConnectScreen(
                 }
             }
 
-            // Live Meta OAuth Configuration Status Card
+            // Live Meta OAuth Configuration Card (Public App ID + Worker Redirect URI only)
             StudioCard {
                 StudioSectionHeader(
-                    title = "Meta OAuth Configuration",
-                    subtitle = "App Secret stays server-side on Cloudflare Worker (never in APK)",
+                    title = "Meta OAuth Setup",
+                    subtitle = "Enter your public Instagram App ID & Worker URL (App Secret stays on Cloudflare only)",
                     icon = Icons.Rounded.VerifiedUser
                 )
                 Spacer(Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = appIdInput,
+                    onValueChange = { appIdInput = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Instagram App ID") },
+                    placeholder = { Text("e.g. 1234567890123456") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("instagram_app_id_input")
+                )
+                Spacer(Modifier.height(10.dp))
+
+                OutlinedTextField(
+                    value = redirectUriInput,
+                    onValueChange = { redirectUriInput = it },
+                    label = { Text("Cloudflare Worker / Redirect URL") },
+                    placeholder = { Text("https://your-worker.workers.dev/instagram/callback") },
+                    supportingText = {
+                        Text("Tip: pasting your base Worker URL automatically adds /instagram/callback.")
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("instagram_redirect_uri_input")
+                )
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { viewModel.saveOAuthConfig(appIdInput, redirectUriInput) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("save_ig_oauth_config_button")
+                    ) {
+                        Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save Setup")
+                    }
+                    if (uiState.configuredRedirectUri.isNotBlank()) {
+                        FilledTonalButton(
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.setPrimaryClip(ClipData.newPlainText("Instagram Redirect URI", uiState.configuredRedirectUri))
+                                scope.launch { snackbarHostState.showSnackbar("Copied Instagram Redirect URI") }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("copy_ig_redirect_button")
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Redirect URI", modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy URL")
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = StudioBackground,
@@ -318,30 +386,8 @@ fun InstagramConnectScreen(
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = "Instagram App ID (AI Studio Secrets)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = uiState.configuredAppId.ifBlank { "Not configured yet (set INSTAGRAM_APP_ID in Secrets)" },
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = if (uiState.configuredAppId.isNotBlank()) StudioEmerald else StudioAmber
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Text(
-                            text = "OAuth Redirect URI",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = uiState.configuredRedirectUri.ifBlank { "Not configured yet (set INSTAGRAM_REDIRECT_URI or Worker URL)" },
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = if (uiState.configuredRedirectUri.isNotBlank()) StudioTertiary else StudioAmber
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Text(
                             text = "Android Callback Deep Link",
                             style = MaterialTheme.typography.labelSmall,
@@ -350,27 +396,8 @@ fun InstagramConnectScreen(
                         Text(
                             text = InstagramAuthHelper.CALLBACK_DEEP_LINK,
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = StudioTertiary
                         )
-                    }
-                }
-                if (uiState.configuredRedirectUri.isNotBlank()) {
-                    Spacer(Modifier.height(10.dp))
-                    FilledTonalButton(
-                        onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            clipboard.setPrimaryClip(ClipData.newPlainText("Instagram Redirect URI", uiState.configuredRedirectUri))
-                            scope.launch { snackbarHostState.showSnackbar("Copied Instagram Redirect URI") }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("copy_ig_redirect_button")
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Copy Redirect URI")
                     }
                 }
             }
