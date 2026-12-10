@@ -103,6 +103,109 @@ class InstagramConnectViewModel(
         }
     }
 
+    fun importFromMetaEmbedUrl(rawEmbedUrl: String) {
+        val parsed = InstagramAuthHelper.parseEmbedUrl(rawEmbedUrl)
+        if (parsed == null) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = "Could not find a valid Instagram App ID (client_id) in that URL. Copy the Embed URL from Meta -> Instagram -> Business login settings.",
+                    successMessage = null
+                )
+            }
+            return
+        }
+        val (clientId, redirectUri) = parsed
+        val finalRedirect = redirectUri.ifBlank { _uiState.value.configuredRedirectUri }
+        viewModelScope.launch {
+            if (finalRedirect.isNotBlank()) {
+                repository.setInstagramOAuthConfig(clientId, finalRedirect)
+            }
+            _uiState.update {
+                it.copy(
+                    configuredAppId = clientId,
+                    configuredRedirectUri = finalRedirect,
+                    errorMessage = null,
+                    successMessage = if (finalRedirect.isNotBlank()) {
+                        "Imported Instagram App ID & Redirect URI from Meta Embed URL!"
+                    } else {
+                        "Imported Instagram App ID ($clientId). Now enter your Cloudflare Worker URL and tap Save Setup."
+                    }
+                )
+            }
+        }
+    }
+
+    fun connectWithAccessToken(rawToken: String) {
+        val cleanToken = InstagramAuthHelper.sanitizeAccessToken(rawToken)
+        if (cleanToken.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = "Paste a valid Instagram User Access Token from Meta for Developers -> Instagram -> API setup with Instagram login -> 2. Generate access tokens.",
+                    successMessage = null
+                )
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = "Verifying Instagram token with Meta…",
+                    errorMessage = null,
+                    successMessage = null
+                )
+            }
+            val profileResult = InstagramAuthHelper.fetchProfile(cleanToken)
+            profileResult.onSuccess { profile ->
+                // Meta's generated Instagram Business Login tokens are 60-day long-lived tokens
+                InstagramAuthHelper.saveAccessToken(getApplication(), cleanToken, 5_184_000L)
+                repository.setConnectedInstagramAccount(
+                    userId = profile.userId,
+                    username = profile.username,
+                    displayName = profile.displayName,
+                    avatarUrl = profile.avatarUrl,
+                    accountType = profile.accountType,
+                    needsReauth = false
+                )
+                DebugLogger.log("InstagramAuth", "Connected Instagram @${profile.username} via verified access token")
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyMessage = null,
+                        errorMessage = null,
+                        successMessage = "Connected @${profile.username} for Reels publishing!"
+                    )
+                }
+            }.onFailure { err ->
+                val detail = err.message.orEmpty()
+                val friendly = if (detail.contains("HTTP 400") || detail.contains("HTTP 401") || detail.contains("Invalid OAuth")) {
+                    "Instagram rejected this token ($detail). Make sure you copied the token from Instagram -> API setup with Instagram login -> 2. Generate access tokens (not a Facebook Page token)."
+                } else {
+                    detail.ifBlank { "Could not verify Instagram token." }
+                }
+                DebugLogger.log("InstagramAuth", "Direct token verify failed: $detail")
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        busyMessage = null,
+                        errorMessage = friendly,
+                        successMessage = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelPendingAuthorization() {
+        _uiState.update {
+            it.copy(
+                isBusy = false,
+                busyMessage = null
+            )
+        }
+    }
+
     fun startAuthorization(context: Context) {
         viewModelScope.launch {
             val currentSettings = repository.userSettings.first()

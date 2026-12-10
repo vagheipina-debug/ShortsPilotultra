@@ -120,13 +120,50 @@ object InstagramAuthHelper {
         val encScope = URLEncoder.encode(REQUIRED_SCOPES, "UTF-8")
         val encState = URLEncoder.encode(state, "UTF-8")
         return "https://www.instagram.com/oauth/authorize" +
-            "?enable_fb_login=0" +
-            "&force_authentication=1" +
+            "?force_reauth=true" +
             "&client_id=${URLEncoder.encode(appId, "UTF-8")}" +
             "&redirect_uri=$encRedirect" +
             "&response_type=code" +
             "&scope=$encScope" +
             "&state=$encState"
+    }
+
+    /**
+     * Extracts (client_id, redirect_uri) from Meta's generated Instagram Business Login Embed URL.
+     * Returns null if no valid numeric client_id is found.
+     */
+    internal fun parseEmbedUrl(rawUrl: String): Pair<String, String>? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return null
+        val query = trimmed.substringAfter('?', missingDelimiterValue = "").substringBefore('#')
+        if (query.isBlank()) return null
+
+        val params = mutableMapOf<String, String>()
+        query.split('&').forEach { pair ->
+            val idx = pair.indexOf('=')
+            if (idx > 0) {
+                val key = runCatching { URLDecoder.decode(pair.substring(0, idx), "UTF-8") }.getOrNull().orEmpty()
+                val value = runCatching { URLDecoder.decode(pair.substring(idx + 1), "UTF-8") }.getOrNull().orEmpty()
+                if (key.isNotBlank()) params[key] = value
+            }
+        }
+        val clientId = params["client_id"]?.trim().orEmpty()
+        if (clientId.isBlank() || !clientId.all { it.isDigit() }) return null
+        val redirectUri = normalizeRedirectUri(params["redirect_uri"].orEmpty())
+        return clientId to redirectUri
+    }
+
+    /**
+     * Cleans a pasted Meta Instagram User Access Token (strips optional "Bearer ", quotes, and whitespace).
+     */
+    internal fun sanitizeAccessToken(rawInput: String): String {
+        val trimmed = rawInput.trim()
+            .removePrefix("Bearer ")
+            .removePrefix("bearer ")
+            .trim()
+            .trim('"', '\'')
+        if (trimmed.length < 20 || trimmed.any { it.isWhitespace() }) return ""
+        return trimmed
     }
 
     internal fun parseCallbackFragment(fragmentOrQuery: String?): InstagramCallbackParseResult {

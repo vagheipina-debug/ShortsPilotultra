@@ -19,6 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shortspilot.ui.components.ChannelAvatar
@@ -28,6 +30,11 @@ import com.shortspilot.ui.components.StudioStatusPill
 import com.shortspilot.ui.theme.*
 import com.shortspilot.util.InstagramAuthHelper
 import kotlinx.coroutines.launch
+
+private enum class IgConnectMethod {
+    QUICK_TOKEN,
+    BROWSER_OAUTH
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,9 +49,17 @@ fun InstagramConnectScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showDisconnectDialog by remember { mutableStateOf(false) }
-    var showMetaChecklist by remember { mutableStateOf(true) }
+    var selectedMethod by remember { mutableStateOf(IgConnectMethod.QUICK_TOKEN) }
+    var tokenInput by remember { mutableStateOf("") }
+    var showTokenPlain by remember { mutableStateOf(false) }
     var appIdInput by remember(uiState.configuredAppId) { mutableStateOf(uiState.configuredAppId) }
     var redirectUriInput by remember(uiState.configuredRedirectUri) { mutableStateOf(uiState.configuredRedirectUri) }
+
+    LaunchedEffect(settings.isInstagramConnected) {
+        if (settings.isInstagramConnected) {
+            tokenInput = ""
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -164,50 +179,40 @@ fun InstagramConnectScreen(
                     }
                 }
 
-                Spacer(Modifier.height(16.dp))
-
                 if (uiState.isBusy) {
+                    Spacer(Modifier.height(16.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.5.dp,
-                            color = StudioSecondary
-                        )
-                        Text(
-                            text = uiState.busyMessage ?: "Connecting…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.5.dp,
+                                color = StudioSecondary
+                            )
+                            Text(
+                                text = uiState.busyMessage ?: "Connecting…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(
+                            onClick = { viewModel.cancelPendingAuthorization() },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("cancel_ig_auth_button")
+                        ) {
+                            Text("Cancel")
+                        }
                     }
-                } else if (!settings.isInstagramConnected || settings.instagramNeedsReauth) {
-                    Button(
-                        onClick = { viewModel.startAuthorization(context) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 50.dp)
-                            .testTag("connect_instagram_primary_button"),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CameraAlt,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = if (settings.instagramNeedsReauth) {
-                                "Reconnect Instagram Account"
-                            } else {
-                                "Connect Instagram Account"
-                            },
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    }
-                } else {
+                } else if (settings.isInstagramConnected && !settings.instagramNeedsReauth) {
+                    Spacer(Modifier.height(16.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -265,7 +270,7 @@ fun InstagramConnectScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "Instagram Authorization Failed",
+                                text = "Instagram Connection Error",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 fontWeight = FontWeight.Bold
@@ -304,100 +309,288 @@ fun InstagramConnectScreen(
                 }
             }
 
-            // Live Meta OAuth Configuration Card (Public App ID + Worker Redirect URI only)
-            StudioCard {
-                StudioSectionHeader(
-                    title = "Meta OAuth Setup",
-                    subtitle = "Enter your public Instagram App ID & Worker URL (App Secret stays on Cloudflare only)",
-                    icon = Icons.Rounded.VerifiedUser
-                )
-                Spacer(Modifier.height(12.dp))
-
-                OutlinedTextField(
-                    value = appIdInput,
-                    onValueChange = { appIdInput = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("Instagram App ID") },
-                    placeholder = { Text("e.g. 1234567890123456") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("instagram_app_id_input")
-                )
-                Spacer(Modifier.height(10.dp))
-
-                OutlinedTextField(
-                    value = redirectUriInput,
-                    onValueChange = { redirectUriInput = it },
-                    label = { Text("Cloudflare Worker / Redirect URL") },
-                    placeholder = { Text("https://your-worker.workers.dev/instagram/callback") },
-                    supportingText = {
-                        Text("Tip: pasting your base Worker URL automatically adds /instagram/callback.")
+            // Connection Method Selector
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ig_connect_method_selector")
+            ) {
+                SegmentedButton(
+                    selected = selectedMethod == IgConnectMethod.QUICK_TOKEN,
+                    onClick = { selectedMethod = IgConnectMethod.QUICK_TOKEN },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    icon = {
+                        SegmentedButtonDefaults.Icon(active = selectedMethod == IgConnectMethod.QUICK_TOKEN) {
+                            Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
                     },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("instagram_redirect_uri_input")
-                )
-                Spacer(Modifier.height(12.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.testTag("ig_method_quick_token_tab")
                 ) {
-                    Button(
-                        onClick = { viewModel.saveOAuthConfig(appIdInput, redirectUriInput) },
+                    Text("Quick Token", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                SegmentedButton(
+                    selected = selectedMethod == IgConnectMethod.BROWSER_OAUTH,
+                    onClick = { selectedMethod = IgConnectMethod.BROWSER_OAUTH },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    icon = {
+                        SegmentedButtonDefaults.Icon(active = selectedMethod == IgConnectMethod.BROWSER_OAUTH) {
+                            Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                    },
+                    modifier = Modifier.testTag("ig_method_browser_oauth_tab")
+                ) {
+                    Text("Browser OAuth", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            if (selectedMethod == IgConnectMethod.QUICK_TOKEN) {
+                // Option 1: Direct Meta Token Connect (No Cloudflare Worker or Redirect URI needed)
+                StudioCard(
+                    borderColor = StudioSecondary.copy(alpha = 0.45f)
+                ) {
+                    StudioSectionHeader(
+                        title = "Quick Connect with Meta Token",
+                        subtitle = "Fastest way — no Cloudflare Worker or Redirect URI needed",
+                        icon = Icons.Rounded.Key
+                    )
+                    Spacer(Modifier.height(12.dp))
+
+                    OutlinedTextField(
+                        value = tokenInput,
+                        onValueChange = { tokenInput = it },
+                        label = { Text("Instagram Access Token") },
+                        placeholder = { Text("Paste token (starts with IGAA... or IGQ...)") },
+                        singleLine = true,
+                        visualTransformation = if (showTokenPlain) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showTokenPlain = !showTokenPlain },
+                                modifier = Modifier.testTag("toggle_ig_token_visibility_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (showTokenPlain) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showTokenPlain) "Hide token" else "Show token"
+                                )
+                            }
+                        },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("save_ig_oauth_config_button")
+                            .fillMaxWidth()
+                            .testTag("instagram_access_token_input")
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Save Setup")
-                    }
-                    if (uiState.configuredRedirectUri.isNotBlank()) {
                         FilledTonalButton(
                             onClick = {
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("Instagram Redirect URI", uiState.configuredRedirectUri))
-                                scope.launch { snackbarHostState.showSnackbar("Copied Instagram Redirect URI") }
+                                val clip = readClipboardText(context)
+                                if (clip.isNotBlank()) {
+                                    tokenInput = clip.trim()
+                                    scope.launch { snackbarHostState.showSnackbar("Pasted token from clipboard") }
+                                } else {
+                                    scope.launch { snackbarHostState.showSnackbar("Clipboard is empty") }
+                                }
                             },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("copy_ig_redirect_button")
+                                .heightIn(min = 50.dp)
+                                .testTag("paste_ig_token_button")
                         ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Redirect URI", modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste token", modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Copy URL")
+                            Text("Paste")
+                        }
+
+                        Button(
+                            onClick = { viewModel.connectWithAccessToken(tokenInput) },
+                            enabled = !uiState.isBusy && tokenInput.isNotBlank(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 50.dp)
+                                .testTag("connect_instagram_token_button")
+                        ) {
+                            Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Verify & Connect")
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = StudioBackground,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "How to get this token in 30 seconds:",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            IgChecklistStep("1. Open developers.facebook.com -> your app -> Instagram -> API setup with Instagram login.")
+                            IgChecklistStep("2. Under \"2. Generate access tokens\", tap Add account (Creator or Business) and log in.")
+                            IgChecklistStep("3. Tap Generate token, copy it, paste it above, and tap Verify & Connect. ShortsPilot encrypts it in Android Keystore and auto-refreshes it.")
                         }
                     }
                 }
+            } else {
+                // Option 2: Browser OAuth Setup (Public App ID + Worker Redirect URI only)
+                StudioCard {
+                    StudioSectionHeader(
+                        title = "Browser OAuth Setup",
+                        subtitle = "Uses your Instagram App ID + Cloudflare Worker callback",
+                        icon = Icons.Rounded.VerifiedUser
+                    )
+                    Spacer(Modifier.height(12.dp))
 
-                Spacer(Modifier.height(10.dp))
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = StudioBackground,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    FilledTonalButton(
+                        onClick = {
+                            val clip = readClipboardText(context)
+                            if (clip.isBlank()) {
+                                scope.launch { snackbarHostState.showSnackbar("Copy Meta's Embed URL first, then tap here.") }
+                            } else {
+                                viewModel.importFromMetaEmbedUrl(clip)
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("paste_meta_embed_url_button")
                     ) {
-                        Text(
-                            text = "Android Callback Deep Link",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Auto-Fill from Copied Meta Embed URL")
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    OutlinedTextField(
+                        value = appIdInput,
+                        onValueChange = { appIdInput = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Instagram App ID (NOT main Meta App ID)") },
+                        placeholder = { Text("From Instagram -> Business login settings") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("instagram_app_id_input")
+                    )
+                    Spacer(Modifier.height(10.dp))
+
+                    OutlinedTextField(
+                        value = redirectUriInput,
+                        onValueChange = { redirectUriInput = it },
+                        label = { Text("Cloudflare Worker / Redirect URL") },
+                        placeholder = { Text("https://your-worker.workers.dev/instagram/callback") },
+                        supportingText = {
+                            Text("Pasting your base Worker URL automatically adds /instagram/callback.")
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("instagram_redirect_uri_input")
+                    )
+                    Spacer(Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { viewModel.saveOAuthConfig(appIdInput, redirectUriInput) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("save_ig_oauth_config_button")
+                        ) {
+                            Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Save Setup")
+                        }
+                        if (uiState.configuredRedirectUri.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Instagram Redirect URI", uiState.configuredRedirectUri))
+                                    scope.launch { snackbarHostState.showSnackbar("Copied Instagram Redirect URI") }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("copy_ig_redirect_button")
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Redirect URI", modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Copy URL")
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    Button(
+                        onClick = { viewModel.startAuthorization(context) },
+                        enabled = !uiState.isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("connect_instagram_primary_button"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CameraAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
                         )
+                        Spacer(Modifier.width(10.dp))
                         Text(
-                            text = InstagramAuthHelper.CALLBACK_DEEP_LINK,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = StudioTertiary
+                            text = if (settings.instagramNeedsReauth) {
+                                "Reconnect via Browser"
+                            } else {
+                                "Connect via Browser"
+                            },
+                            style = MaterialTheme.typography.labelLarge
                         )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = StudioBackground,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Android Callback Deep Link",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = InstagramAuthHelper.CALLBACK_DEEP_LINK,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = StudioTertiary
+                            )
+                        }
                     }
                 }
             }
@@ -424,60 +617,6 @@ fun InstagramConnectScreen(
                     scope = "instagram_business_basic",
                     detail = "Displays your linked Instagram Professional profile inside ShortsPilot."
                 )
-            }
-
-            // Meta Developer Console Checklist
-            StudioCard(
-                onClick = { showMetaChecklist = !showMetaChecklist },
-                modifier = Modifier.testTag("meta_setup_checklist_card")
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudDone,
-                            contentDescription = null,
-                            tint = StudioSecondary
-                        )
-                        Column {
-                            Text(
-                                text = "Meta Developer Setup Checklist",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Required once by Instagram API for direct Reels publishing",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Icon(
-                        imageVector = if (showMetaChecklist) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = if (showMetaChecklist) "Collapse checklist" else "Expand checklist",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                AnimatedVisibility(visible = showMetaChecklist) {
-                    Column(
-                        modifier = Modifier.padding(top = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        IgChecklistStep("1. Switch your Instagram profile to a Professional account (Creator or Business — free in Instagram Settings).")
-                        IgChecklistStep("2. In Meta for Developers (developers.facebook.com), create an app and add the Instagram API with Instagram Login product.")
-                        IgChecklistStep("3. Deploy worker.js with INSTAGRAM_APP_ID, INSTAGRAM_APP_SECRET, and INSTAGRAM_REDIRECT_URI (https://<your-worker>/instagram/callback) and add that same Redirect URI in Meta OAuth settings.")
-                        IgChecklistStep("4. Add INSTAGRAM_APP_ID and INSTAGRAM_REDIRECT_URI in the AI Studio Secrets panel, rebuild, and tap Connect Instagram Account.")
-                    }
-                }
             }
 
             Spacer(Modifier.height(16.dp))
@@ -513,6 +652,12 @@ fun InstagramConnectScreen(
             }
         )
     }
+}
+
+private fun readClipboardText(context: Context): String {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
+    val item = clipboard.primaryClip?.getItemAt(0) ?: return ""
+    return item.coerceToText(context)?.toString().orEmpty()
 }
 
 @Composable

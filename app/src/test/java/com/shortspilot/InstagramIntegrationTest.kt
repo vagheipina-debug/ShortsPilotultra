@@ -95,4 +95,21 @@ class InstagramIntegrationTest {
         assertEquals("", InstagramAuthHelper.normalizeRedirectUri("javascript:alert(1)"))
         assertEquals("", InstagramAuthHelper.normalizeRedirectUri("YOUR_INSTAGRAM_REDIRECT_URI"))
     }
+
+    @Test
+    fun parseEmbedUrl_extractsClientIdAndRedirectUri() {
+        val embedUrl = "https://www.instagram.com/oauth/authorize?force_reauth=true&client_id=987654321012345&redirect_uri=https%3A%2F%2Fmy-worker.workers.dev%2Finstagram%2Fcallback&response_type=code&scope=instagram_business_basic%2Cinstagram_business_content_publish"
+        val parsed = InstagramAuthHelper.parseEmbedUrl(embedUrl)
+        assertEquals("987654321012345" to "https://my-worker.workers.dev/instagram/callback", parsed)
+        assertEquals(null, InstagramAuthHelper.parseEmbedUrl("https://example.com/no-client-id"))
+        assertEquals(null, InstagramAuthHelper.parseEmbedUrl("not a url"))
+    }
+
+    @Test
+    fun sanitizeAccessToken_cleansBearerPrefixAndRejectsShortOrWhitespaceInputs() {
+        val sample = "IGAA_valid_sample_access_token_1234567890"
+        assertEquals(sample, InstagramAuthHelper.sanitizeAccessToken("  Bearer \"$sample\"  "))
+        assertEquals("", InstagramAuthHelper.sanitizeAccessToken("short"))
+        assertEquals("", InstagramAuthHelper.sanitizeAccessToken("IGAA_has space inside_1234567890"))
+    }
 }
