@@ -26,6 +26,8 @@ data class QueuedVideoEntity(
     val uploadedBytes: Long = 0,
     val totalBytes: Long = 0,
     val thumbnailUri: String? = null,
+    val reelCoverOffsetMs: Long = 0L,
+    val reelLocationName: String? = null,
     val hasCustomMetadata: Boolean = false,
     val errorMessage: String? = null,
     val createdAt: Long = System.currentTimeMillis(),

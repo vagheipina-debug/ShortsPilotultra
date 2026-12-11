@@ -1,12 +1,17 @@
 package com.shortspilot.ui.schedule
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.shortspilot.data.local.entity.QueuedVideoEntity
 import com.shortspilot.data.local.entity.ScheduleSlotEntity
 import com.shortspilot.data.repository.ShortsRepository
+import com.shortspilot.domain.model.VideoStatus
+import com.shortspilot.worker.UploadShortWorker
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -15,6 +20,19 @@ class ScheduleViewModel(
 ) : ViewModel() {
 
     val slots: StateFlow<List<ScheduleSlotEntity>> = repository.scheduleSlots
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    val scheduledVideos: StateFlow<List<QueuedVideoEntity>> = repository.allVideos
+        .map { list ->
+            list.filter {
+                it.scheduledPublishAt != null &&
+                    it.status != VideoStatus.PUBLISHED
+            }.sortedBy { it.scheduledPublishAt }
+        }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
@@ -35,6 +53,24 @@ class ScheduleViewModel(
 
     fun deleteSlot(slotId: Int) {
         viewModelScope.launch { repository.deleteSlot(slotId) }
+    }
+
+    fun rescheduleVideo(context: Context, video: QueuedVideoEntity, newPublishAtUtcMillis: Long) {
+        viewModelScope.launch {
+            repository.rescheduleVideo(video.id, newPublishAtUtcMillis)
+            if (!video.uploadToYouTube && video.uploadToInstagram) {
+                UploadShortWorker.enqueueScheduledReel(context, video.id, newPublishAtUtcMillis)
+            }
+        }
+    }
+
+    fun cancelScheduledVideo(context: Context, video: QueuedVideoEntity) {
+        viewModelScope.launch {
+            if (!video.uploadToYouTube && video.uploadToInstagram) {
+                UploadShortWorker.cancelScheduledReel(context, video.id)
+            }
+            repository.cancelScheduledVideo(video.id)
+        }
     }
 
     class Factory(private val repository: ShortsRepository) : ViewModelProvider.Factory {

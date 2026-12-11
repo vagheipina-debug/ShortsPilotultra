@@ -36,7 +36,8 @@ data class UserSettings(
     val wifiOnlyUpload: Boolean = false,
     val autoScheduleEnabled: Boolean = true,
     val dailyUploadLimit: Int = 3,
-    val defaultPrivacyStatus: String = "private"
+    val defaultPrivacyStatus: String = "private",
+    val themeMode: String = "dark"
 ) {
     val isYouTubeConnected: Boolean
         get() = !connectedChannelName.isNullOrBlank() || !connectedEmail.isNullOrBlank()
@@ -75,6 +76,7 @@ class AppPreferences(private val context: Context) {
         val AUTO_SCHEDULE_ENABLED = booleanPreferencesKey("auto_schedule_enabled")
         val DAILY_UPLOAD_LIMIT = intPreferencesKey("daily_upload_limit")
         val DEFAULT_PRIVACY_STATUS = stringPreferencesKey("default_privacy_status")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -105,7 +107,8 @@ class AppPreferences(private val context: Context) {
             wifiOnlyUpload = prefs[Keys.WIFI_ONLY_UPLOAD] ?: false,
             autoScheduleEnabled = prefs[Keys.AUTO_SCHEDULE_ENABLED] ?: true,
             dailyUploadLimit = prefs[Keys.DAILY_UPLOAD_LIMIT] ?: 3,
-            defaultPrivacyStatus = prefs[Keys.DEFAULT_PRIVACY_STATUS] ?: "private"
+            defaultPrivacyStatus = prefs[Keys.DEFAULT_PRIVACY_STATUS] ?: "private",
+            themeMode = prefs[Keys.THEME_MODE] ?: "dark"
         )
     }
 
@@ -208,5 +211,13 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setDailyUploadLimit(limit: Int) {
         context.dataStore.edit { it[Keys.DAILY_UPLOAD_LIMIT] = limit.coerceIn(1, 50) }
+    }
+
+    suspend fun setThemeMode(mode: String) {
+        val safe = when (mode) {
+            "light", "system" -> mode
+            else -> "dark"
+        }
+        context.dataStore.edit { it[Keys.THEME_MODE] = safe }
     }
 }

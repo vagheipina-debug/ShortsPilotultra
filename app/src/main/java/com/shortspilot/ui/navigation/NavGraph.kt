@@ -1,5 +1,8 @@
 package com.shortspilot.ui.navigation
 
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -30,13 +33,18 @@ import com.shortspilot.ui.history.HistoryScreen
 import com.shortspilot.ui.history.HistoryViewModel
 import com.shortspilot.ui.metadata.MetadataScreen
 import com.shortspilot.ui.metadata.MetadataViewModel
+import com.shortspilot.ui.reels.QuickReelsScreen
+import com.shortspilot.ui.reels.QuickReelsViewModel
 import com.shortspilot.ui.schedule.ScheduleScreen
 import com.shortspilot.ui.schedule.ScheduleViewModel
 import com.shortspilot.ui.settings.SettingsScreen
 import com.shortspilot.ui.settings.SettingsViewModel
+import com.shortspilot.ui.shorts.AddShortsScreen
 
 object Routes {
     const val DASHBOARD = "dashboard"
+    const val ADD_SHORTS = "add_shorts"
+    const val QUICK_REELS = "quick_reels"
     const val METADATA = "metadata/{videoId}"
     const val SCHEDULE = "schedule"
     const val HISTORY = "history"
@@ -55,8 +63,8 @@ private data class TopLevelDestination(
 )
 
 private val topLevelDestinations = listOf(
-    TopLevelDestination(Routes.DASHBOARD, "Studio", Icons.Rounded.VideoLibrary, "nav_studio"),
-    TopLevelDestination(Routes.SCHEDULE, "Schedule", Icons.Rounded.Schedule, "nav_schedule"),
+    TopLevelDestination(Routes.DASHBOARD, "Studio", Icons.Rounded.Dashboard, "nav_studio"),
+    TopLevelDestination(Routes.SCHEDULE, "Schedule", Icons.Rounded.CalendarMonth, "nav_schedule"),
     TopLevelDestination(Routes.HISTORY, "History", Icons.Rounded.History, "nav_history"),
     TopLevelDestination(Routes.SETTINGS, "Settings", Icons.Rounded.Tune, "nav_settings")
 )
@@ -88,6 +96,8 @@ fun ShortsPilotNavGraph(startDestination: String = Routes.DASHBOARD) {
             NavHost(
                 navController = navController,
                 startDestination = startDestination,
+                enterTransition = { fadeIn(animationSpec = tween(180)) },
+                exitTransition = { fadeOut(animationSpec = tween(150)) },
                 modifier = hostModifier
             ) {
                 composable(Routes.DASHBOARD) {
@@ -96,11 +106,32 @@ fun ShortsPilotNavGraph(startDestination: String = Routes.DASHBOARD) {
                     )
                     DashboardScreen(
                         viewModel = viewModel,
-                        repository = repository,
                         onOpenMetadata = { id -> navController.navigate(Routes.metadata(id)) },
+                        onOpenAddShorts = { navController.navigate(Routes.ADD_SHORTS) },
+                        onOpenQuickReels = { navController.navigate(Routes.QUICK_REELS) },
                         onOpenConnect = { navController.navigate(Routes.CONNECT) },
                         onOpenInstagramConnect = { navController.navigate(Routes.INSTAGRAM_CONNECT) },
+                        onOpenHistory = { navigateTopLevel(Routes.HISTORY) },
                         onOpenSettings = { navigateTopLevel(Routes.SETTINGS) }
+                    )
+                }
+
+                composable(Routes.ADD_SHORTS) {
+                    AddShortsScreen(
+                        repository = repository,
+                        onBack = { navController.popBackStack() },
+                        onOpenConnect = { navController.navigate(Routes.CONNECT) }
+                    )
+                }
+
+                composable(Routes.QUICK_REELS) {
+                    val viewModel: QuickReelsViewModel = viewModel(
+                        factory = QuickReelsViewModel.Factory(repository)
+                    )
+                    QuickReelsScreen(
+                        viewModel = viewModel,
+                        onBack = { navController.popBackStack() },
+                        onOpenInstagramConnect = { navController.navigate(Routes.INSTAGRAM_CONNECT) }
                     )
                 }
 
@@ -150,7 +181,10 @@ fun ShortsPilotNavGraph(startDestination: String = Routes.DASHBOARD) {
                     val viewModel: ScheduleViewModel = viewModel(
                         factory = ScheduleViewModel.Factory(repository)
                     )
-                    ScheduleScreen(viewModel = viewModel)
+                    ScheduleScreen(
+                        viewModel = viewModel,
+                        onOpenMetadata = { id -> navController.navigate(Routes.metadata(id)) }
+                    )
                 }
 
                 composable(Routes.HISTORY) {
@@ -206,26 +240,29 @@ fun ShortsPilotNavGraph(startDestination: String = Routes.DASHBOARD) {
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
                     if (showTopLevelChrome) {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 0.dp
-                        ) {
-                            topLevelDestinations.forEach { dest ->
-                                val selected = currentRoute == dest.route
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { navigateTopLevel(dest.route) },
-                                    icon = { Icon(dest.icon, contentDescription = dest.label) },
-                                    label = { Text(dest.label) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    ),
-                                    modifier = Modifier.testTag(dest.testTag)
-                                )
+                        Column {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 0.dp
+                            ) {
+                                topLevelDestinations.forEach { dest ->
+                                    val selected = currentRoute == dest.route
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { navigateTopLevel(dest.route) },
+                                        icon = { Icon(dest.icon, contentDescription = dest.label) },
+                                        label = { Text(dest.label) },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        ),
+                                        modifier = Modifier.testTag(dest.testTag)
+                                    )
+                                }
                             }
                         }
                     }

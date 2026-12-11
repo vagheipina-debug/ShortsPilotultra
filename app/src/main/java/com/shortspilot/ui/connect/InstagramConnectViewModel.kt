@@ -159,7 +159,12 @@ class InstagramConnectViewModel(
             val profileResult = InstagramAuthHelper.fetchProfile(cleanToken)
             profileResult.onSuccess { profile ->
                 // Meta's generated Instagram Business Login tokens are 60-day long-lived tokens
-                InstagramAuthHelper.saveAccessToken(getApplication(), cleanToken, 5_184_000L)
+                InstagramAuthHelper.saveAccessToken(
+                    context = getApplication(),
+                    accessToken = cleanToken,
+                    expiresInSeconds = 5_184_000L,
+                    graphHost = profile.graphHost
+                )
                 repository.setConnectedInstagramAccount(
                     userId = profile.userId,
                     username = profile.username,

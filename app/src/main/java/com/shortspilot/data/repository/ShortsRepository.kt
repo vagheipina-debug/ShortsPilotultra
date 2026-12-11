@@ -104,6 +104,148 @@ class ShortsRepository(
         return EnqueueResult.Added(id = id, autoFilledFromTemplate = shouldAutoFill)
     }
 
+    suspend fun enqueueCustomVideo(
+        uri: String,
+        contentHash: String,
+        displayName: String,
+        durationMs: Long,
+        width: Int,
+        height: Int,
+        totalBytes: Long,
+        title: String?,
+        description: String?,
+        hashtags: String?,
+        uploadToYouTube: Boolean,
+        uploadToInstagram: Boolean,
+        status: String,
+        scheduledPublishAt: Long? = null,
+        reelCoverOffsetMs: Long = 0L,
+        reelLocationName: String? = null
+    ): Long {
+        val existing = videoDao.getByContentHash(contentHash)
+        if (existing != null && existing.uploadToYouTube == uploadToYouTube && existing.uploadToInstagram == uploadToInstagram && existing.status != VideoStatus.PUBLISHED) {
+            val updated = existing.copy(
+                title = title?.trim()?.ifBlank { existing.title },
+                description = description?.trim() ?: existing.description,
+                hashtags = hashtags?.trim() ?: existing.hashtags,
+                status = status,
+                scheduledPublishAt = scheduledPublishAt,
+                reelCoverOffsetMs = reelCoverOffsetMs,
+                reelLocationName = reelLocationName?.trim()?.ifBlank { null },
+                hasCustomMetadata = !title.isNullOrBlank(),
+                errorMessage = null,
+                updatedAt = System.currentTimeMillis()
+            )
+            videoDao.update(updated)
+            return existing.id
+        }
+
+        val uniqueHash = if (existing != null) "${contentHash}_${System.currentTimeMillis()}" else contentHash
+        return videoDao.insert(
+            QueuedVideoEntity(
+                uri = uri,
+                contentHash = uniqueHash,
+                displayName = displayName,
+                durationMs = durationMs,
+                width = width,
+                height = height,
+                totalBytes = totalBytes,
+                title = title?.trim()?.ifBlank { null },
+                description = description?.trim()?.ifBlank { null },
+                hashtags = hashtags?.trim()?.ifBlank { null },
+                status = status,
+                uploadToYouTube = uploadToYouTube,
+                uploadToInstagram = uploadToInstagram,
+                scheduledPublishAt = scheduledPublishAt,
+                reelCoverOffsetMs = reelCoverOffsetMs,
+                reelLocationName = reelLocationName?.trim()?.ifBlank { null },
+                hasCustomMetadata = !title.isNullOrBlank()
+            )
+        )
+    }
+
+    suspend fun bulkApplyMetadataToIds(
+        videoIds: Set<Long>,
+        title: String,
+        description: String,
+        hashtags: String
+    ): Int {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank() || videoIds.isEmpty()) return 0
+        val cleanDesc = description.trim()
+        val cleanTags = hashtags.trim().ifEmpty { "#Shorts" }
+        val now = System.currentTimeMillis()
+        var count = 0
+        for (id in videoIds) {
+            val video = videoDao.getById(id) ?: continue
+            if (VideoStatus.isActiveTransfer(video.status)) continue
+            videoDao.update(
+                video.copy(
+                    title = cleanTitle,
+                    description = cleanDesc,
+                    hashtags = cleanTags,
+                    status = if (video.status == VideoStatus.PENDING || video.status == VideoStatus.FAILED) VideoStatus.READY else video.status,
+                    hasCustomMetadata = true,
+                    errorMessage = null,
+                    updatedAt = now
+                )
+            )
+            count++
+        }
+        return count
+    }
+
+    suspend fun bulkAutoScheduleIds(videoIds: Set<Long>): Int {
+        if (videoIds.isEmpty()) return 0
+        val settings = prefs.settingsFlow.first()
+        val enabledSlots = slotDao.getEnabledSlots()
+        val occupied = videoDao.getOccupiedPublishTimestamps().toMutableList()
+        val now = System.currentTimeMillis()
+        var count = 0
+        for (id in videoIds) {
+            val video = videoDao.getById(id) ?: continue
+            if (VideoStatus.isActiveTransfer(video.status) || video.status == VideoStatus.PUBLISHED) continue
+            val slotUtc = ScheduleCalculator.findNextAvailableSlotUtcMillis(
+                enabledSlots = enabledSlots,
+                occupiedUtcMillis = occupied,
+                dailyLimit = settings.dailyUploadLimit
+            ) ?: continue
+            occupied.add(slotUtc)
+            videoDao.update(
+                video.copy(
+                    scheduledPublishAt = slotUtc,
+                    updatedAt = now
+                )
+            )
+            count++
+        }
+        return count
+    }
+
+    suspend fun rescheduleVideo(videoId: Long, newPublishAtUtcMillis: Long) {
+        val video = videoDao.getById(videoId) ?: return
+        videoDao.update(
+            video.copy(
+                scheduledPublishAt = newPublishAtUtcMillis,
+                status = if (video.status == VideoStatus.FAILED) VideoStatus.READY else video.status,
+                errorMessage = null,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun cancelScheduledVideo(videoId: Long) {
+        val video = videoDao.getById(videoId) ?: return
+        val nextStatus = if (!video.title.isNullOrBlank()) VideoStatus.READY else VideoStatus.PENDING
+        videoDao.update(
+            video.copy(
+                scheduledPublishAt = null,
+                status = nextStatus,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
     suspend fun saveMetadataAndMarkReady(
         videoId: Long,
         title: String,
@@ -335,4 +477,6 @@ class ShortsRepository(
 
     suspend fun setInstagramOAuthConfig(appId: String, redirectUri: String) =
         prefs.setInstagramOAuthConfig(appId, redirectUri)
+
+    suspend fun setThemeMode(mode: String) = prefs.setThemeMode(mode)
 }

@@ -203,6 +203,33 @@ class SettingsViewModel(
         }
     }
 
+    fun setThemeMode(mode: String) = viewModelScope.launch {
+        repository.setThemeMode(mode)
+        _statusMessage.value = when (mode) {
+            "light" -> "Light theme active"
+            "system" -> "Following system appearance"
+            else -> "Dark theme active"
+        }
+    }
+
+    fun computeTrimmedCacheBytes(): Long {
+        val dir = java.io.File(getApplication<Application>().filesDir, "trimmed_shorts")
+        if (!dir.exists()) return 0L
+        return dir.listFiles()?.sumOf { it.length() } ?: 0L
+    }
+
+    fun clearTrimmedCache(): Long {
+        val dir = java.io.File(getApplication<Application>().filesDir, "trimmed_shorts")
+        if (!dir.exists()) return 0L
+        var freed = 0L
+        dir.listFiles()?.forEach { file ->
+            val len = file.length()
+            if (file.delete()) freed += len
+        }
+        _statusMessage.value = if (freed > 0L) "Cleared trimmed video cache" else "Trimmed cache is already empty"
+        return freed
+    }
+
     fun clearLogs() {
         DebugLogger.clear()
         _statusMessage.value = "Debug logs cleared"

@@ -112,4 +112,58 @@ class InstagramIntegrationTest {
         assertEquals("", InstagramAuthHelper.sanitizeAccessToken("short"))
         assertEquals("", InstagramAuthHelper.sanitizeAccessToken("IGAA_has space inside_1234567890"))
     }
+
+    @Test
+    fun validateReelRequirements_enforcesMetaReelsLimitsAndWarnings() {
+        val valid = com.shortspilot.util.VideoUriHelper.validateReelRequirements(
+            width = 1080,
+            height = 1920,
+            durationMs = 30_000L,
+            fileSizeBytes = 25 * 1024 * 1024L
+        )
+        assertTrue(valid.isValid)
+        assertTrue(valid.warnings.isEmpty())
+
+        val tooShort = com.shortspilot.util.VideoUriHelper.validateReelRequirements(
+            width = 1080,
+            height = 1920,
+            durationMs = 2_000L,
+            fileSizeBytes = 5 * 1024 * 1024L
+        )
+        assertFalse(tooShort.isValid)
+
+        val tooLarge = com.shortspilot.util.VideoUriHelper.validateReelRequirements(
+            width = 1080,
+            height = 1920,
+            durationMs = 45_000L,
+            fileSizeBytes = 1_500_000_000L
+        )
+        assertFalse(tooLarge.isValid)
+
+        val landscape = com.shortspilot.util.VideoUriHelper.validateReelRequirements(
+            width = 1920,
+            height = 1080,
+            durationMs = 45_000L,
+            fileSizeBytes = 20 * 1024 * 1024L
+        )
+        assertTrue(landscape.isValid)
+        assertTrue(landscape.warnings.isNotEmpty())
+    }
+
+    @Test
+    fun videoStatus_isActiveTransfer_tracksRealUploadStages() {
+        assertTrue(com.shortspilot.domain.model.VideoStatus.isActiveTransfer(com.shortspilot.domain.model.VideoStatus.UPLOADING))
+        assertTrue(com.shortspilot.domain.model.VideoStatus.isActiveTransfer(com.shortspilot.domain.model.VideoStatus.PROCESSING))
+        assertTrue(com.shortspilot.domain.model.VideoStatus.isActiveTransfer(com.shortspilot.domain.model.VideoStatus.PUBLISHING))
+        assertFalse(com.shortspilot.domain.model.VideoStatus.isActiveTransfer(com.shortspilot.domain.model.VideoStatus.READY))
+        assertFalse(com.shortspilot.domain.model.VideoStatus.isActiveTransfer(com.shortspilot.domain.model.VideoStatus.PUBLISHED))
+        assertFalse(com.shortspilot.domain.model.VideoStatus.isActiveTransfer(com.shortspilot.domain.model.VideoStatus.FAILED))
+    }
+
+    @Test
+    fun formatFileSize_formatsMbAndGbAccurately() {
+        assertEquals("0 MB", com.shortspilot.util.VideoUriHelper.formatFileSize(0L))
+        assertEquals("10.0 MB", com.shortspilot.util.VideoUriHelper.formatFileSize(10L * 1024L * 1024L))
+        assertEquals("1.50 GB", com.shortspilot.util.VideoUriHelper.formatFileSize((1.5 * 1024 * 1024 * 1024).toLong()))
+    }
 }

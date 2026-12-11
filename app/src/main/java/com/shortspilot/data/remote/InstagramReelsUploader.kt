@@ -7,6 +7,7 @@ import com.google.gson.Gson
 import com.google.gson.JsonObject
 import com.shortspilot.data.local.entity.QueuedVideoEntity
 import com.shortspilot.util.DebugLogger
+import com.shortspilot.util.InstagramAuthHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -52,6 +53,8 @@ class InstagramReelsUploader(
         video: QueuedVideoEntity,
         igUserId: String,
         accessToken: String,
+        onStageChange: suspend (status: String) -> Unit = {},
+        onBytesUploaded: (uploadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
         onProgress: suspend (percent: Int, stageLabel: String) -> Unit = { _, _ -> }
     ): InstagramUploadResult = withContext(Dispatchers.IO) {
         val uri = Uri.parse(video.uri)
@@ -66,16 +69,22 @@ class InstagramReelsUploader(
             rawHashtags = video.hashtags.orEmpty()
         )
 
+        val graphBaseUrl = InstagramAuthHelper.getGraphBaseUrl(context)
+
+        onStageChange(com.shortspilot.domain.model.VideoStatus.UPLOADING)
         onProgress(5, "Creating Instagram Reel container…")
-        val initBody = FormBody.Builder()
+        val initBodyBuilder = FormBody.Builder()
             .add("media_type", "REELS")
             .add("upload_type", "resumable")
             .add("caption", caption)
             .add("share_to_feed", "true")
-            .build()
+        if (video.reelCoverOffsetMs > 0L) {
+            initBodyBuilder.add("thumb_offset", video.reelCoverOffsetMs.toString())
+        }
+        val initBody = initBodyBuilder.build()
 
         val initReq = Request.Builder()
-            .url("https://graph.instagram.com/v22.0/$igUserId/media")
+            .url("$graphBaseUrl/$igUserId/media")
             .header("Authorization", "Bearer $accessToken")
             .post(initBody)
             .build()
@@ -125,10 +134,15 @@ class InstagramReelsUploader(
                     FileInputStream(descriptor.fileDescriptor).use { fis ->
                         val buffer = ByteArray(64 * 1024)
                         var uploaded = 0L
+                        var lastReported = 0L
                         var read: Int
                         while (fis.read(buffer).also { read = it } != -1) {
                             sink.write(buffer, 0, read)
                             uploaded += read
+                            if (uploaded - lastReported >= 512 * 1024L || uploaded >= totalSize) {
+                                lastReported = uploaded
+                                onBytesUploaded(uploaded, totalSize)
+                            }
                         }
                     }
                 }
@@ -165,12 +179,13 @@ class InstagramReelsUploader(
         }
 
         // Step 3: Poll container status until Instagram finishes transcoding the Reel
+        onStageChange(com.shortspilot.domain.model.VideoStatus.PROCESSING)
         onProgress(75, "Instagram processing Reel…")
         var readyToPublish = false
         for (attempt in 1..30) {
             currentCoroutineContext().ensureActive()
             val statusReq = Request.Builder()
-                .url("https://graph.instagram.com/v22.0/$containerId?fields=status_code,status")
+                .url("$graphBaseUrl/$containerId?fields=status_code,status")
                 .header("Authorization", "Bearer $accessToken")
                 .get()
                 .build()
@@ -213,9 +228,10 @@ class InstagramReelsUploader(
         }
 
         // Step 4: Publish the Reel to the Instagram feed/Reels tab
+        onStageChange(com.shortspilot.domain.model.VideoStatus.PUBLISHING)
         onProgress(95, "Publishing Instagram Reel…")
         val publishReq = Request.Builder()
-            .url("https://graph.instagram.com/v22.0/$igUserId/media_publish")
+            .url("$graphBaseUrl/$igUserId/media_publish")
             .header("Authorization", "Bearer $accessToken")
             .post(FormBody.Builder().add("creation_id", containerId).build())
             .build()

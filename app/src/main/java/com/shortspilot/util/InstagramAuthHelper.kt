@@ -31,7 +31,8 @@ data class InstagramProfileInfo(
     val username: String,
     val displayName: String?,
     val avatarUrl: String?,
-    val accountType: String?
+    val accountType: String?,
+    val graphHost: String = InstagramAuthHelper.HOST_INSTAGRAM_GRAPH
 )
 
 sealed class InstagramCallbackParseResult {
@@ -43,11 +44,14 @@ object InstagramAuthHelper {
 
     const val CALLBACK_DEEP_LINK = "shortspilot://instagram-auth"
     const val REQUIRED_SCOPES = "instagram_business_basic,instagram_business_content_publish"
+    const val HOST_INSTAGRAM_GRAPH = "https://graph.instagram.com/v22.0"
+    const val HOST_FACEBOOK_GRAPH = "https://graph.facebook.com/v22.0"
 
     private const val PREFS_NAME = "shortspilot_ig_vault"
     private const val KEY_ENCRYPTED_TOKEN = "enc_token"
     private const val KEY_EXPIRES_AT_MS = "expires_at_ms"
     private const val KEY_PENDING_STATE = "pending_oauth_state"
+    private const val KEY_GRAPH_HOST = "graph_host"
     private const val KEYSTORE_ALIAS = "shortspilot_ig_token_aes"
 
     private val gson = Gson()
@@ -196,14 +200,27 @@ object InstagramAuthHelper {
         )
     }
 
-    fun saveAccessToken(context: Context, accessToken: String, expiresInSeconds: Long) {
+    fun saveAccessToken(
+        context: Context,
+        accessToken: String,
+        expiresInSeconds: Long,
+        graphHost: String = HOST_INSTAGRAM_GRAPH
+    ) {
         val encrypted = encryptToken(accessToken)
         val expiresAtMs = System.currentTimeMillis() + (expiresInSeconds * 1000L)
+        val safeHost = if (graphHost == HOST_FACEBOOK_GRAPH) HOST_FACEBOOK_GRAPH else HOST_INSTAGRAM_GRAPH
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_ENCRYPTED_TOKEN, encrypted)
             .putLong(KEY_EXPIRES_AT_MS, expiresAtMs)
+            .putString(KEY_GRAPH_HOST, safeHost)
             .apply()
+    }
+
+    fun getGraphBaseUrl(context: Context): String {
+        val stored = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_GRAPH_HOST, HOST_INSTAGRAM_GRAPH)
+        return if (stored == HOST_FACEBOOK_GRAPH) HOST_FACEBOOK_GRAPH else HOST_INSTAGRAM_GRAPH
     }
 
     fun getAccessToken(context: Context): String? {
@@ -222,51 +239,137 @@ object InstagramAuthHelper {
             .remove(KEY_ENCRYPTED_TOKEN)
             .remove(KEY_EXPIRES_AT_MS)
             .remove(KEY_PENDING_STATE)
+            .remove(KEY_GRAPH_HOST)
             .apply()
     }
 
     suspend fun fetchProfile(accessToken: String): Result<InstagramProfileInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val request = Request.Builder()
-                .url("https://graph.instagram.com/v22.0/me?fields=user_id,id,username,name,profile_picture_url,account_type")
-                .header("Authorization", "Bearer $accessToken")
-                .get()
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                DebugLogger.log("InstagramAuth", "GET /v22.0/me -> HTTP ${response.code}")
-                if (response.code == 401 || response.code == 403) {
-                    throw IllegalStateException("Instagram authorization expired or denied (HTTP ${response.code}). Reconnect your account.")
-                }
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("Could not load Instagram profile (HTTP ${response.code}): ${extractGraphError(body)}")
-                }
-                val root = gson.fromJson(body, JsonObject::class.java)
-                    ?: throw IllegalStateException("Invalid Instagram profile response.")
-                val userId = root.get("user_id")?.asString?.takeIf { it.isNotBlank() }
-                    ?: root.get("id")?.asString?.takeIf { it.isNotBlank() }
-                    ?: throw IllegalStateException("Instagram user ID missing. Ensure this is a Creator or Business account.")
-                val username = root.get("username")?.asString?.takeIf { it.isNotBlank() }
-                    ?: throw IllegalStateException("Instagram username missing from profile response.")
-                val displayName = root.get("name")?.asString?.takeIf { it.isNotBlank() }
-                val avatarUrl = root.get("profile_picture_url")?.asString?.takeIf { it.startsWith("https://") }
-                val accountType = root.get("account_type")?.asString?.takeIf { it.isNotBlank() }
-
-                InstagramProfileInfo(
-                    userId = userId,
-                    username = username,
-                    displayName = displayName,
-                    avatarUrl = avatarUrl,
-                    accountType = accountType
-                )
+            val igResult = runCatching { fetchFromInstagramGraph(accessToken) }
+            if (igResult.isSuccess) {
+                return@runCatching igResult.getOrThrow()
             }
+            if (accessToken.startsWith("EAA", ignoreCase = false)) {
+                val fbResult = runCatching { fetchFromFacebookGraph(accessToken) }
+                if (fbResult.isSuccess) {
+                    return@runCatching fbResult.getOrThrow()
+                }
+                throw fbResult.exceptionOrNull() ?: igResult.exceptionOrNull()!!
+            }
+            throw igResult.exceptionOrNull()!!
+        }
+    }
+
+    private fun fetchFromInstagramGraph(accessToken: String): InstagramProfileInfo {
+        val request = Request.Builder()
+            .url("$HOST_INSTAGRAM_GRAPH/me?fields=user_id,id,username,name,profile_picture_url,account_type")
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            DebugLogger.log("InstagramAuth", "GET graph.instagram.com/v22.0/me -> HTTP ${response.code}")
+            if (response.code == 401 || response.code == 403) {
+                throw IllegalStateException("Instagram authorization expired or denied (HTTP ${response.code}). Reconnect your account.")
+            }
+            if (!response.isSuccessful) {
+                throw IllegalStateException("Could not load Instagram profile (HTTP ${response.code}): ${extractGraphError(body)}")
+            }
+            val root = gson.fromJson(body, JsonObject::class.java)
+                ?: throw IllegalStateException("Invalid Instagram profile response.")
+            val userId = root.get("user_id")?.asString?.takeIf { it.isNotBlank() }
+                ?: root.get("id")?.asString?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Instagram user ID missing. Ensure this is a Creator or Business account.")
+            val username = root.get("username")?.asString?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Instagram username missing from profile response.")
+            val displayName = root.get("name")?.asString?.takeIf { it.isNotBlank() }
+            val avatarUrl = root.get("profile_picture_url")?.asString?.takeIf { it.startsWith("https://") }
+            val accountType = root.get("account_type")?.asString?.takeIf { it.isNotBlank() }
+
+            return InstagramProfileInfo(
+                userId = userId,
+                username = username,
+                displayName = displayName,
+                avatarUrl = avatarUrl,
+                accountType = accountType,
+                graphHost = HOST_INSTAGRAM_GRAPH
+            )
+        }
+    }
+
+    private fun fetchFromFacebookGraph(accessToken: String): InstagramProfileInfo {
+        // 1) Try Facebook Pages linked to an Instagram Business/Creator account
+        val accountsReq = Request.Builder()
+            .url("$HOST_FACEBOOK_GRAPH/me/accounts?fields=id,name,instagram_business_account{id,username,name,profile_picture_url}")
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        httpClient.newCall(accountsReq).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            DebugLogger.log("InstagramAuth", "GET graph.facebook.com/v22.0/me/accounts -> HTTP ${response.code}")
+            if (response.isSuccessful) {
+                val data = gson.fromJson(body, JsonObject::class.java)?.getAsJsonArray("data")
+                if (data != null) {
+                    for (el in data) {
+                        val igObj = el?.asJsonObject?.getAsJsonObject("instagram_business_account") ?: continue
+                        val id = igObj.get("id")?.asString?.takeIf { it.isNotBlank() } ?: continue
+                        val username = igObj.get("username")?.asString?.takeIf { it.isNotBlank() }
+                            ?: igObj.get("name")?.asString?.takeIf { it.isNotBlank() }
+                            ?: id
+                        return InstagramProfileInfo(
+                            userId = id,
+                            username = username,
+                            displayName = igObj.get("name")?.asString?.takeIf { it.isNotBlank() },
+                            avatarUrl = igObj.get("profile_picture_url")?.asString?.takeIf { it.startsWith("https://") },
+                            accountType = "BUSINESS",
+                            graphHost = HOST_FACEBOOK_GRAPH
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2) Fallback for Meta Business System User tokens with directly assigned Instagram accounts
+        val assignedReq = Request.Builder()
+            .url("$HOST_FACEBOOK_GRAPH/me/assigned_instagram_accounts?fields=id,username,name,profile_picture_url")
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        httpClient.newCall(assignedReq).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            DebugLogger.log("InstagramAuth", "GET graph.facebook.com/v22.0/me/assigned_instagram_accounts -> HTTP ${response.code}")
+            if (response.isSuccessful) {
+                val data = gson.fromJson(body, JsonObject::class.java)?.getAsJsonArray("data")
+                val first = data?.firstOrNull()?.asJsonObject
+                val id = first?.get("id")?.asString?.takeIf { it.isNotBlank() }
+                if (id != null) {
+                    val username = first.get("username")?.asString?.takeIf { it.isNotBlank() }
+                        ?: first.get("name")?.asString?.takeIf { it.isNotBlank() }
+                        ?: id
+                    return InstagramProfileInfo(
+                        userId = id,
+                        username = username,
+                        displayName = first.get("name")?.asString?.takeIf { it.isNotBlank() },
+                        avatarUrl = first.get("profile_picture_url")?.asString?.takeIf { it.startsWith("https://") },
+                        accountType = "BUSINESS",
+                        graphHost = HOST_FACEBOOK_GRAPH
+                    )
+                }
+            }
+            throw IllegalStateException(
+                "No linked Instagram Business account found on this Facebook token. Tap the blue \"Generate Instagram Access Token\" button in Meta Explorer (starts with IGAA...) and paste that token instead."
+            )
         }
     }
 
     suspend fun refreshLongLivedTokenIfNeeded(context: Context): String? = withContext(Dispatchers.IO) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val currentToken = getAccessToken(context) ?: return@withContext null
+        val graphHost = getGraphBaseUrl(context)
+        if (graphHost == HOST_FACEBOOK_GRAPH) {
+            return@withContext currentToken
+        }
         val expiresAtMs = prefs.getLong(KEY_EXPIRES_AT_MS, 0L)
         val remainingMs = expiresAtMs - System.currentTimeMillis()
         // Refresh automatically when fewer than 7 days remain
@@ -283,7 +386,7 @@ object InstagramAuthHelper {
                 val newToken = json?.get("access_token")?.asString?.takeIf { it.isNotBlank() }
                 val newExpires = json?.get("expires_in")?.asLong ?: 5_184_000L
                 if (newToken != null) {
-                    saveAccessToken(context, newToken, newExpires)
+                    saveAccessToken(context, newToken, newExpires, HOST_INSTAGRAM_GRAPH)
                     DebugLogger.log("InstagramAuth", "Refreshed long-lived Instagram token")
                     newToken
                 } else {

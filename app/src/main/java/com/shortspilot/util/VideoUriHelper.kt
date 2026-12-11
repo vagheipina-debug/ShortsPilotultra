@@ -161,6 +161,71 @@ object VideoUriHelper {
         return height >= width
     }
 
+    /**
+     * Validates a video against Meta Instagram Reels API publishing requirements.
+     * Returns blocking errors (API rejects) and non-blocking warnings (aspect ratio / recommendations).
+     */
+    data class ReelValidationResult(
+        val errors: List<String> = emptyList(),
+        val warnings: List<String> = emptyList()
+    ) {
+        val isValid: Boolean get() = errors.isEmpty()
+    }
+
+    fun validateReelRequirements(
+        width: Int,
+        height: Int,
+        durationMs: Long,
+        fileSizeBytes: Long
+    ): ReelValidationResult {
+        val errors = mutableListOf<String>()
+        val warnings = mutableListOf<String>()
+
+        if (durationMs in 1L..2_999L) {
+            errors.add("Too short (${formatDuration(durationMs)}). Instagram Reels must be at least 3 seconds.")
+        }
+        if (durationMs > 15 * 60 * 1000L) {
+            errors.add("Over 15 minutes (${formatDuration(durationMs)}). Trim the clip to publish as an Instagram Reel.")
+        }
+        if (fileSizeBytes > 1_073_741_824L) {
+            errors.add("File exceeds Instagram's 1 GB limit (${formatFileSize(fileSizeBytes)}).")
+        }
+        if (width > 0 && height > 0) {
+            if (width > height) {
+                warnings.add("Horizontal video (${width}×${height}). Vertical 9:16 video is recommended for Instagram Reels.")
+            } else if (width < 540) {
+                warnings.add("Low resolution (${width}×${height}). 720p or 1080×1920 is recommended.")
+            }
+        }
+        if (durationMs in 90_001L..(15 * 60 * 1000L)) {
+            warnings.add("Clip is ${formatDuration(durationMs)}. Reels under 90 seconds reach the widest Reels feed distribution.")
+        }
+        return ReelValidationResult(errors = errors, warnings = warnings)
+    }
+
+    suspend fun loadFrameAtOffsetMs(context: Context, uriString: String, offsetMs: Long): Bitmap? =
+        withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, Uri.parse(uriString))
+                val timeUs = (offsetMs.coerceAtLeast(0L)) * 1_000L
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(
+                        timeUs,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        270,
+                        480
+                    )
+                } else {
+                    retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }
+            } catch (_: Exception) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+
     fun formatDuration(durationMs: Long): String {
         val totalSec = (durationMs.coerceAtLeast(0L) / 1000L)
         val hours = totalSec / 3600L
@@ -170,6 +235,16 @@ object VideoUriHelper {
             String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
         } else {
             String.format(Locale.US, "%d:%02d", minutes, seconds)
+        }
+    }
+
+    fun formatFileSize(bytes: Long): String {
+        if (bytes <= 0L) return "0 MB"
+        val mb = bytes.toDouble() / (1024.0 * 1024.0)
+        return if (mb >= 1024.0) {
+            String.format(Locale.US, "%.2f GB", mb / 1024.0)
+        } else {
+            String.format(Locale.US, "%.1f MB", mb)
         }
     }
 

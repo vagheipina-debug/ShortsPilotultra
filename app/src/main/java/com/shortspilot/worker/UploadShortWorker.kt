@@ -207,10 +207,29 @@ class UploadShortWorker(
                     return Result.failure()
                 }
 
+                val currentVideo = video
                 val igUploader = InstagramReelsUploader(applicationContext)
-                when (val igResult = igUploader.uploadReel(video, igUserId, igToken) { pct, stage ->
-                    setForegroundSafe("Instagram: $stage ($pct%)", pct)
-                }) {
+                when (val igResult = igUploader.uploadReel(
+                    video = currentVideo,
+                    igUserId = igUserId,
+                    accessToken = igToken,
+                    onStageChange = { stageStatus ->
+                        repo.updateStatus(currentVideo.id, stageStatus, null)
+                    },
+                    onBytesUploaded = { uploaded, total ->
+                        kotlinx.coroutines.runBlocking {
+                            videoDao.updateUploadProgress(
+                                id = currentVideo.id,
+                                sessionUrl = currentVideo.uploadSessionUrl,
+                                uploadedBytes = uploaded,
+                                totalBytes = total
+                            )
+                        }
+                    },
+                    onProgress = { pct, stage ->
+                        setForegroundSafe("Instagram: $stage ($pct%)", pct)
+                    }
+                )) {
                     is InstagramUploadResult.Success -> {
                         uploadedInstagramId = igResult.instagramMediaId
                         repo.setInstagramNeedsReauth(false)
@@ -416,6 +435,45 @@ class UploadShortWorker(
                 "UploadWorker",
                 "Enqueued upload work (videoId=${videoId ?: "next"}, wifiOnly=${settings.wifiOnlyUpload}, replace=$replaceExisting)"
             )
+        }
+
+        suspend fun enqueueScheduledReel(
+            context: Context,
+            videoId: Long,
+            scheduledUtcMillis: Long
+        ) {
+            val app = context.applicationContext as ShortsPilotApp
+            val settings = app.repository.userSettings.first()
+            val delayMs = (scheduledUtcMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(
+                    if (settings.wifiOnlyUpload) NetworkType.UNMETERED else NetworkType.CONNECTED
+                )
+                .build()
+
+            val request = OneTimeWorkRequestBuilder<UploadShortWorker>()
+                .setConstraints(constraints)
+                .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+                .setInputData(workDataOf(KEY_VIDEO_ID to videoId))
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .build()
+
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                "shortspilot_scheduled_reel_$videoId",
+                ExistingWorkPolicy.REPLACE,
+                request
+            )
+            DebugLogger.log("UploadWorker", "Scheduled Instagram Reel #$videoId in ${delayMs / 1000L}s")
+        }
+
+        fun cancelScheduledReel(context: Context, videoId: Long) {
+            WorkManager.getInstance(context).cancelUniqueWork("shortspilot_scheduled_reel_$videoId")
+        }
+
+        fun cancelActiveUploads(context: Context) {
+            WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_WORK_NAME)
+            DebugLogger.log("UploadWorker", "Cancelled active upload work by user")
         }
     }
 }

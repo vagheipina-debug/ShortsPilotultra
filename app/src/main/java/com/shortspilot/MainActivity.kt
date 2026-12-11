@@ -7,6 +7,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import com.shortspilot.data.preferences.UserSettings
 import com.shortspilot.ui.navigation.Routes
 import com.shortspilot.ui.navigation.ShortsPilotNavGraph
 import com.shortspilot.ui.theme.ShortsPilotTheme
@@ -31,8 +36,30 @@ class MainActivity : ComponentActivity() {
             openSettings -> Routes.SETTINGS
             else -> Routes.DASHBOARD
         }
+        val app = application as ShortsPilotApp
         setContent {
-            ShortsPilotTheme {
+            val settings by app.repository.userSettings.collectAsState(initial = UserSettings())
+            val systemDark = isSystemInDarkTheme()
+            val isDark = when (settings.themeMode) {
+                "light" -> false
+                "system" -> systemDark
+                else -> true
+            }
+            LaunchedEffect(isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDark) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    }
+                )
+            }
+            ShortsPilotTheme(themeMode = settings.themeMode) {
                 ShortsPilotNavGraph(startDestination = startDestination)
             }
         }

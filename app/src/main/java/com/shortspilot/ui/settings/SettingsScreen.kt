@@ -23,11 +23,16 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.content.Intent
+import android.provider.Settings
+import androidx.core.app.NotificationManagerCompat
+import com.shortspilot.BuildConfig
 import com.shortspilot.ui.components.ChannelAvatar
 import com.shortspilot.ui.components.StudioCard
 import com.shortspilot.ui.components.StudioSectionHeader
 import com.shortspilot.ui.components.StudioStatusPill
 import com.shortspilot.ui.theme.*
+import com.shortspilot.util.VideoUriHelper
 import kotlinx.coroutines.launch
 
 private val NICHE_OPTIONS = listOf("General", "AI Storytelling", "Tech", "Facts", "Motivation", "Finance")
@@ -94,6 +99,9 @@ fun SettingsScreen(
                 .widthIn(max = 640.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // SECTION: ACCOUNT
+            SettingsGroupLabel("ACCOUNT")
+
             // 1. YouTube Channel Connection Card (opens dedicated Connect screen)
             StudioCard(
                 onClick = onOpenConnect,
@@ -239,6 +247,40 @@ fun SettingsScreen(
                     )
                 }
             }
+
+            // SECTION: APPEARANCE
+            SettingsGroupLabel("APPEARANCE")
+
+            StudioCard {
+                StudioSectionHeader(
+                    title = "Theme",
+                    subtitle = "Choose dark studio, light, or system appearance",
+                    icon = Icons.Rounded.Palette,
+                    iconTint = StudioSecondary,
+                    iconContainerColor = StudioSecondaryContainer
+                )
+                Spacer(Modifier.height(12.dp))
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("theme_mode_selector")
+                ) {
+                    val options = listOf("dark" to "Dark", "light" to "Light", "system" to "System")
+                    options.forEachIndexed { idx, (key, label) ->
+                        SegmentedButton(
+                            selected = settings.themeMode == key,
+                            onClick = { viewModel.setThemeMode(key) },
+                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = options.size),
+                            modifier = Modifier.testTag("theme_mode_$key")
+                        ) {
+                            Text(label, maxLines = 1)
+                        }
+                    }
+                }
+            }
+
+            // SECTION: UPLOAD SETTINGS
+            SettingsGroupLabel("UPLOAD SETTINGS")
 
             // 2. Metadata Mode Card (Default Mode No AI vs Optional AI Mode)
             StudioCard {
@@ -581,11 +623,103 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. In-App Debug Log Viewer
+            // SECTION: GENERAL
+            SettingsGroupLabel("GENERAL")
+
             StudioCard {
                 StudioSectionHeader(
-                    title = "Diagnostic Logs",
-                    subtitle = "Auth, upload progress & Worker HTTP events (tokens never logged)",
+                    title = "Notifications, Storage & App Info",
+                    subtitle = "Background upload alerts, local cache & version",
+                    icon = Icons.Rounded.Info,
+                    iconTint = StudioTertiary,
+                    iconContainerColor = StudioTertiaryContainer
+                )
+                Spacer(Modifier.height(12.dp))
+
+                val notificationsEnabled = remember(context) {
+                    NotificationManagerCompat.from(context).areNotificationsEnabled()
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Upload Notifications", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = if (notificationsEnabled) "Enabled for live progress & auth alerts" else "Disabled in Android system settings",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            runCatching {
+                                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                }
+                                context.startActivity(intent)
+                            }
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Manage") }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
+
+                var cacheBytes by remember { mutableLongStateOf(viewModel.computeTrimmedCacheBytes()) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Local Trimmed Cache", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "${VideoUriHelper.formatFileSize(cacheBytes)} used by locally trimmed clips",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            viewModel.clearTrimmedCache()
+                            cacheBytes = viewModel.computeTrimmedCacheBytes()
+                        },
+                        enabled = cacheBytes > 0L,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Clear") }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("ShortsPilot", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Official YouTube Data API v3 & Meta Reels Graph API",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    StudioStatusPill(
+                        label = "v${BuildConfig.VERSION_NAME}",
+                        textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        backgroundColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        leadingDot = false
+                    )
+                }
+            }
+
+            // 6. In-App Debug Log Viewer & Support
+            StudioCard {
+                StudioSectionHeader(
+                    title = "Diagnostic Logs & Help",
+                    subtitle = "Auth, upload progress & HTTP events (tokens never logged)",
                     icon = Icons.Rounded.Terminal
                 )
                 Spacer(Modifier.height(10.dp))
@@ -744,4 +878,14 @@ private fun SettingsSwitchRow(
             modifier = Modifier.testTag(testTag)
         )
     }
+}
+
+@Composable
+private fun SettingsGroupLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+    )
 }
